@@ -1,8 +1,14 @@
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ClubCrest } from '../components/ClubPreview';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut
+} from 'firebase/auth';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ClubCrest, KitSwatch } from '../components/ClubPreview';
 import { TeamPickerModal } from '../components/TeamPickerModal';
-import { LEAGUES, TEAMS, isKitClash } from '../data/leagues';
+import { TEAMS, isKitClash } from '../data/leagues';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import {
   DifficultyId,
@@ -86,7 +92,6 @@ export const OnlineView: React.FC<Props> = ({
   onBack
 }) => {
   const [nickname, setNickname] = useState('');
-  const [favLeagueId, setFavLeagueId] = useState('brasileirao');
   const [favTeamId, setFavTeamId] = useState('flamengo');
   const [authLoading, setAuthLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -97,11 +102,20 @@ export const OnlineView: React.FC<Props> = ({
   const [wsConnected, setWsConnected] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomStateView[]>([]);
   const [room, setRoom] = useState<RoomStateView | null>(null);
-  const [crestPickerOpen, setCrestPickerOpen] = useState(false);
+  const [crestPickerMode, setCrestPickerMode] = useState<'fav' | 'match' | null>(null);
   const [role, setRole] = useState<'host' | 'guest' | null>(null);
-  const [joinCode, setJoinCode] = useState('');
+  const [joinCode, setJoinCode] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('sala')?.trim().toUpperCase() || '';
+    } catch {
+      return '';
+    }
+  });
   const [chatInput, setChatInput] = useState('');
   const [chatLog, setChatLog] = useState<ChatEntry[]>([]);
+  const [matchmakingWaiting, setMatchmakingWaiting] = useState(false);
+  const [matchmakingPos, setMatchmakingPos] = useState(1);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const [selectedLeagueId, setSelectedLeagueId] = useState('brasileirao');
   const [selectedTeamId, setSelectedTeamId] = useState('flamengo');
@@ -119,6 +133,18 @@ export const OnlineView: React.FC<Props> = ({
   const sessionRef = useRef(session);
   const nickRef = useRef(nickname);
   const favTeamRef = useRef(favTeamId);
+  const selectedTeamRef = useRef(selectedTeamId);
+  const useAwayRef = useRef(useAwayKit);
+  const activeRoomCodeRef = useRef<string | null>(null);
+  const inviteCodeRef = useRef<string | null>(
+    (() => {
+      try {
+        return new URLSearchParams(window.location.search).get('sala')?.trim().toUpperCase() || null;
+      } catch {
+        return null;
+      }
+    })()
+  );
 
   useEffect(() => {
     onStartMatchRef.current = onStartOnlineMatch;
@@ -144,15 +170,17 @@ export const OnlineView: React.FC<Props> = ({
     favTeamRef.current = favTeamId;
   }, [favTeamId]);
 
-  const leagueTeams = useMemo(
-    () => TEAMS.filter((t) => t.leagueId === selectedLeagueId),
-    [selectedLeagueId]
-  );
+  useEffect(() => {
+    selectedTeamRef.current = selectedTeamId;
+  }, [selectedTeamId]);
 
-  const favLeagueTeams = useMemo(
-    () => TEAMS.filter((t) => t.leagueId === favLeagueId),
-    [favLeagueId]
-  );
+  useEffect(() => {
+    useAwayRef.current = useAwayKit;
+  }, [useAwayKit]);
+
+  useEffect(() => {
+    activeRoomCodeRef.current = room?.code || null;
+  }, [room]);
 
   const fetchBoardData = useCallback(async () => {
     try {
@@ -180,6 +208,35 @@ export const OnlineView: React.FC<Props> = ({
 
   useEffect(() => {
     fetchBoardData();
+  }, [fetchBoardData]);
+
+  // Complete mobile redirect Google sign-in if returning from OAuth redirect
+  useEffect(() => {
+    getRedirectResult(auth)
+      .then(async (cred) => {
+        if (!cred?.user) return;
+        const token = await cred.user.getIdToken();
+        const res = await fetch('/api/online/session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            nickname: nickRef.current.trim() || cred.user.displayName || '',
+            favoriteTeamId: favTeamRef.current
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          onSessionChangeRef.current({ token, player: data.player });
+          setNickname(data.player.nickname);
+          setSelectedTeamId(data.player.favoriteTeamId || 'flamengo');
+          setNoticeMsg(`Conectado como ${data.player.nickname}!`);
+          fetchBoardData();
+        }
+      })
+      .catch(() => {});
   }, [fetchBoardData]);
 
   // Restore active Firebase user into in-memory token session without localStorage
@@ -283,106 +340,161 @@ export const OnlineView: React.FC<Props> = ({
     [buildOnlineBridge, fetchBoardData]
   );
 
-  // Maintain WebSocket connection while authenticated in Online lobby / match
+  // Maintain resilient WebSocket connection with Supervisor reconnect + rejoin
   useEffect(() => {
     if (!session?.token) {
       wsRef.current?.close();
       wsRef.current = null;
       setWsConnected(false);
+      setMatchmakingWaiting(false);
       return;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-    wsRef.current = ws;
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+    let pingInterval: number | null = null;
+    let backoffMs = 1000;
 
-    const pingInterval = window.setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'ping' }));
-      }
-    }, 20000);
+    const connectWs = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      wsRef.current = ws;
 
-    ws.onopen = () => {
-      setWsConnected(true);
-      ws.send(JSON.stringify({ type: 'auth', token: session.token }));
-    };
+      pingInterval = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, 15000);
 
-    ws.onmessage = (evt) => {
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(evt.data);
-      } catch {
-        return;
-      }
+      ws.onopen = async () => {
+        if (disposed) {
+          ws.close();
+          return;
+        }
+        setWsConnected(true);
+        const freshToken =
+          (await auth.currentUser?.getIdToken().catch(() => null)) ||
+          sessionRef.current?.token ||
+          session.token;
+        ws.send(JSON.stringify({ type: 'auth', token: freshToken }));
+      };
 
-      const type = String(msg.type || '');
-      if (type === 'authed') {
-        setOpenRooms((msg.rooms as RoomStateView[]) || []);
-        setErrorMsg('');
-      } else if (type === 'rooms_list') {
-        setOpenRooms((msg.rooms as RoomStateView[]) || []);
-      } else if (type === 'room_joined') {
-        const r = msg.room as RoomStateView;
-        const myRole = msg.role as 'host' | 'guest';
-        setRole(myRole);
-        setRoom(r);
-        setChatLog([]);
-        setErrorMsg('');
-        setNoticeMsg(`Conectado na sala ${r.code}!`);
-      } else if (type === 'room_updated') {
-        setRoom(msg.room as RoomStateView);
-        if (typeof msg.notice === 'string') setNoticeMsg(msg.notice);
-      } else if (type === 'room_closed' || type === 'room_left') {
-        setRoom(null);
-        setRole(null);
-        if (Array.isArray(msg.rooms)) setOpenRooms(msg.rooms as RoomStateView[]);
-        if (typeof msg.reason === 'string') setNoticeMsg(msg.reason);
-      } else if (type === 'chat') {
-        setChatLog((prev) => [
-          ...prev.slice(-30),
-          {
-            sender: String(msg.sender || ''),
-            text: String(msg.text || ''),
-            ts: Number(msg.ts) || Date.now()
+      ws.onmessage = (evt) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(evt.data);
+        } catch {
+          return;
+        }
+
+        const type = String(msg.type || '');
+        if (type === 'authed') {
+          backoffMs = 1000;
+          setOpenRooms((msg.rooms as RoomStateView[]) || []);
+          setErrorMsg('');
+          if (activeRoomCodeRef.current) {
+            ws.send(JSON.stringify({ type: 'rejoin_room', code: activeRoomCodeRef.current }));
+          } else if (inviteCodeRef.current) {
+            const invite = inviteCodeRef.current;
+            inviteCodeRef.current = null;
+            ws.send(
+              JSON.stringify({
+                type: 'join_room',
+                code: invite,
+                teamId: selectedTeamRef.current || 'palmeiras',
+                useAway: useAwayRef.current
+              })
+            );
           }
-        ]);
-      } else if (type === 'match_started') {
-        const startedRoom = msg.room as RoomStateView;
-        setRoom(startedRoom);
-        const myRole = roleRef.current || (startedRoom.host.id === sessionRef.current?.player.id ? 'host' : 'guest');
-        launchRoomMatch(startedRoom, myRole);
-      } else if (type === 'guest_input') {
-        const inp = msg.input as OnlineGuestInput;
-        guestInputHandlersRef.current.forEach((fn) => fn(inp));
-      } else if (type === 'match_state') {
-        const payload = msg.payload as OnlineSyncedState;
-        remoteStateHandlersRef.current.forEach((fn) => fn(payload));
-      } else if (type === 'match_recorded') {
-        setRoom(msg.room as RoomStateView);
-        setNoticeMsg(`Partida encerrada e salva no ranking! Placar ${msg.homeScore} x ${msg.awayScore}`);
-        fetchBoardData();
-        fetch('/api/online/me', {
-          headers: { Authorization: `Bearer ${session.token}` }
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d?.player && sessionRef.current) {
-              onSessionChangeRef.current({ token: sessionRef.current.token, player: d.player });
+        } else if (type === 'rooms_list') {
+          setOpenRooms((msg.rooms as RoomStateView[]) || []);
+        } else if (type === 'matchmaking_waiting') {
+          setMatchmakingWaiting(true);
+          setMatchmakingPos(Number(msg.position) || 1);
+          setNoticeMsg('Supervisor procurando adversário online...');
+        } else if (type === 'matchmaking_cancelled') {
+          setMatchmakingWaiting(false);
+          setNoticeMsg('Busca rápida cancelada.');
+        } else if (type === 'room_joined') {
+          const r = msg.room as RoomStateView;
+          const myRole = msg.role as 'host' | 'guest';
+          setMatchmakingWaiting(false);
+          setRole(myRole);
+          setRoom(r);
+          setChatLog([]);
+          setErrorMsg('');
+          setNoticeMsg(typeof msg.notice === 'string' ? msg.notice : `Conectado na sala ${r.code}!`);
+        } else if (type === 'room_updated') {
+          setRoom(msg.room as RoomStateView);
+          if (typeof msg.notice === 'string') setNoticeMsg(msg.notice);
+        } else if (type === 'room_closed' || type === 'room_left') {
+          setRoom(null);
+          setRole(null);
+          setMatchmakingWaiting(false);
+          if (Array.isArray(msg.rooms)) setOpenRooms(msg.rooms as RoomStateView[]);
+          if (typeof msg.reason === 'string') setNoticeMsg(msg.reason);
+        } else if (type === 'chat') {
+          setChatLog((prev) => [
+            ...prev.slice(-30),
+            {
+              sender: String(msg.sender || ''),
+              text: String(msg.text || ''),
+              ts: Number(msg.ts) || Date.now()
             }
+          ]);
+        } else if (type === 'match_started') {
+          const startedRoom = msg.room as RoomStateView;
+          setRoom(startedRoom);
+          const myRole = roleRef.current || (startedRoom.host.id === sessionRef.current?.player.id ? 'host' : 'guest');
+          launchRoomMatch(startedRoom, myRole);
+        } else if (type === 'guest_input') {
+          const inp = msg.input as OnlineGuestInput;
+          guestInputHandlersRef.current.forEach((fn) => fn(inp));
+        } else if (type === 'match_state') {
+          const payload = msg.payload as OnlineSyncedState;
+          remoteStateHandlersRef.current.forEach((fn) => fn(payload));
+        } else if (type === 'match_recorded') {
+          setRoom(msg.room as RoomStateView);
+          setNoticeMsg(`Partida encerrada e salva no ranking! Placar ${msg.homeScore} x ${msg.awayScore}`);
+          fetchBoardData();
+          const tokenNow = sessionRef.current?.token || session.token;
+          fetch('/api/online/me', {
+            headers: { Authorization: `Bearer ${tokenNow}` }
           })
-          .catch(() => {});
-      } else if (type === 'error') {
-        setErrorMsg(String(msg.error || 'Erro na conexão online.'));
-      }
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d?.player && sessionRef.current) {
+                onSessionChangeRef.current({ token: sessionRef.current.token, player: d.player });
+              }
+            })
+            .catch(() => {});
+        } else if (type === 'error') {
+          setErrorMsg(String(msg.error || 'Erro na conexão online.'));
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingInterval !== null) {
+          window.clearInterval(pingInterval);
+          pingInterval = null;
+        }
+        setWsConnected(false);
+        if (!disposed && sessionRef.current?.token) {
+          const wait = backoffMs;
+          backoffMs = Math.min(10000, backoffMs * 2);
+          reconnectTimer = window.setTimeout(connectWs, wait);
+        }
+      };
     };
 
-    ws.onclose = () => {
-      setWsConnected(false);
-    };
+    connectWs();
 
     return () => {
-      window.clearInterval(pingInterval);
-      ws.close();
+      disposed = true;
+      if (pingInterval !== null) window.clearInterval(pingInterval);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      wsRef.current?.close();
     };
   }, [session?.token, fetchBoardData, launchRoomMatch]);
 
@@ -414,8 +526,22 @@ export const OnlineView: React.FC<Props> = ({
         fetchBoardData();
       }
     } catch (err: any) {
-      if (err?.code === 'auth/popup-closed-by-user') {
+      const code = err?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch {
+          setErrorMsg('Não foi possível abrir o login Google neste navegador.');
+        }
+      } else if (code === 'auth/popup-closed-by-user') {
         setErrorMsg('Login cancelado.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorMsg('Domínio não autorizado no login Google.');
       } else {
         setErrorMsg('Não foi possível conectar com sua conta Google agora.');
       }
@@ -474,6 +600,27 @@ export const OnlineView: React.FC<Props> = ({
     });
   };
 
+  const startQuickMatch = () => {
+    setErrorMsg('');
+    if (matchmakingWaiting) {
+      sendWs({ type: 'cancel_quick_match' });
+    } else {
+      sendWs({
+        type: 'quick_match',
+        teamId: selectedTeamId || session?.player.favoriteTeamId || 'flamengo',
+        useAway: useAwayKit
+      });
+    }
+  };
+
+  const copyRoomInviteLink = (code: string) => {
+    const url = `${window.location.origin}/?sala=${code}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedLink(true);
+    setNoticeMsg(`Link da sala ${code} copiado!`);
+    window.setTimeout(() => setCopiedLink(false), 2500);
+  };
+
   const joinRoomByCode = (code: string) => {
     const clean = code.trim().toUpperCase();
     if (!clean) return;
@@ -507,17 +654,20 @@ export const OnlineView: React.FC<Props> = ({
     <div className="w-full max-w-6xl mx-auto bg-slate-950/92 backdrop-blur-xl border border-cyan-400/30 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xl max-h-[94dvh] overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-display text-2xl font-black bg-gradient-to-r from-cyan-300 via-emerald-300 to-amber-300 bg-clip-text text-transparent uppercase tracking-tight">
               BRFC Online · Multiplayer &amp; Ranking
             </h2>
+            <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-cyan-500/15 text-cyan-300 border border-cyan-400/30">
+              Supervisor Ativo · {openRooms.length} salas
+            </span>
             {session && (
               <span
                 className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
-                  wsConnected ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-slate-800 text-slate-400'
+                  wsConnected ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
                 }`}
               >
-                {wsConnected ? 'Ao Vivo' : 'Conectando...'}
+                {wsConnected ? 'Ao Vivo' : 'Reconectando...'}
               </span>
             )}
           </div>
@@ -637,38 +787,40 @@ export const OnlineView: React.FC<Props> = ({
                 </button>
               </div>
 
-              <div className="space-y-2.5">
-                <div className="text-xs font-extrabold uppercase text-cyan-300">Clube do Coração</div>
-                <select
-                  value={favLeagueId}
-                  onChange={(e) => {
-                    const nl = e.target.value;
-                    setFavLeagueId(nl);
-                    const first = TEAMS.find((t) => t.leagueId === nl);
-                    if (first) setFavTeamId(first.id);
-                  }}
-                  className="w-full bg-slate-950 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white"
-                >
-                  {LEAGUES.map((l) => (
-                    <option key={l.id} value={l.id}>{l.name}</option>
-                  ))}
-                </select>
-                <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
-                  {favLeagueTeams.map((t) => (
+              {(() => {
+                const favClub = TEAMS.find((t) => t.id === favTeamId) || TEAMS[0];
+                return (
+                  <div className="space-y-3 flex flex-col justify-between">
+                    <div className="text-xs font-extrabold uppercase text-cyan-300">
+                      Clube do Coração (Escolha pelo Escudo)
+                    </div>
                     <button
-                      key={t.id}
                       type="button"
-                      onClick={() => setFavTeamId(t.id)}
-                      className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border flex items-center gap-2 text-xs font-bold cursor-pointer ${
-                        favTeamId === t.id ? 'bg-slate-800 border-amber-400 text-white' : 'bg-slate-950 border-white/10 text-slate-300'
-                      }`}
+                      onClick={() => setCrestPickerMode('fav')}
+                      className="w-full bg-slate-950/90 hover:bg-slate-900 border-2 border-amber-400/40 hover:border-amber-400 rounded-2xl p-4 flex items-center gap-4 text-left cursor-pointer transition shadow-lg"
                     >
-                      <ClubCrest team={t} className="w-5 h-5 shrink-0" />
-                      <span className="truncate">{t.name}</span>
+                      <ClubCrest team={favClub} className="w-16 h-16 shrink-0" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-base font-black text-white truncate">{favClub.name}</span>
+                          <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[11px] font-black font-mono">
+                            {favClub.ovr}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400 truncate">
+                          Estrela: {[...favClub.players].sort((a, b) => b.ovr - a.ovr)[0]?.name || favClub.players[0]?.name}
+                        </div>
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <KitSwatch team={favClub} className="w-6 h-6" />
+                          <span className="text-[11px] font-extrabold text-amber-300">
+                            Toque para escolher escudo →
+                          </span>
+                        </div>
+                      </div>
                     </button>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                );
+              })()}
             </div>
           ) : room ? (
             /* ==================== INSIDE MULTIPLAYER ROOM ==================== */
@@ -706,6 +858,13 @@ export const OnlineView: React.FC<Props> = ({
                       </select>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => copyRoomInviteLink(room.code)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-xs font-extrabold text-cyan-200 cursor-pointer"
+                  >
+                    {copiedLink ? 'Link Copiado!' : 'Copiar Link da Sala'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => sendWs({ type: 'leave_room' })}
@@ -755,61 +914,49 @@ export const OnlineView: React.FC<Props> = ({
                     })}
                   </div>
 
-                  {/* My Team Selector inside Room */}
-                  <div className="bg-slate-900/75 border border-white/10 rounded-xl p-3.5 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold uppercase text-emerald-300">Seu Clube na Sala</span>
-                      <div className="flex items-center gap-1.5">
+                  {/* My Team Selector inside Room (FIFA Crest Showcase) */}
+                  {(() => {
+                    const roomTeam = TEAMS.find((t) => t.id === (myParticipant?.teamId || selectedTeamId)) || TEAMS[0];
+                    return (
+                      <div className="bg-slate-900/75 border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold uppercase text-emerald-300">Seu Clube na Sala</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextAway = !useAwayKit;
+                              setUseAwayKit(nextAway);
+                              sendWs({ type: 'update_setup', useAway: nextAway });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[11px] font-bold text-white cursor-pointer"
+                          >
+                            Uniforme: {useAwayKit ? 'Reserva' : 'Titular'}
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setCrestPickerOpen(true)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[11px] font-extrabold text-amber-300 cursor-pointer"
+                          onClick={() => setCrestPickerMode('match')}
+                          className="w-full bg-slate-950/90 hover:bg-slate-900 border-2 border-amber-400/40 hover:border-amber-400 rounded-2xl p-3.5 flex items-center gap-3.5 text-left cursor-pointer transition"
                         >
-                          Escudos
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextAway = !useAwayKit;
-                            setUseAwayKit(nextAway);
-                            sendWs({ type: 'update_setup', useAway: nextAway });
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Uniforme: {useAwayKit ? 'Reserva' : 'Titular'}
+                          <ClubCrest team={roomTeam} className="w-14 h-14 shrink-0" />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-black text-white truncate">{roomTeam.name}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black font-mono">
+                                {roomTeam.ovr}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <KitSwatch team={roomTeam} useAway={useAwayKit} className="w-6 h-6" />
+                              <span className="text-[11px] font-extrabold text-amber-300">
+                                Trocar Clube pelo Escudo →
+                              </span>
+                            </div>
+                          </div>
                         </button>
                       </div>
-                    </div>
-                    <select
-                      value={selectedLeagueId}
-                      onChange={(e) => setSelectedLeagueId(e.target.value)}
-                      className="w-full bg-slate-950 border border-white/15 rounded-lg px-3 py-1.5 text-xs font-bold text-white"
-                    >
-                      {LEAGUES.map((l) => (
-                        <option key={l.id} value={l.id}>{l.name}</option>
-                      ))}
-                    </select>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto pr-1">
-                      {leagueTeams.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedTeamId(t.id);
-                            sendWs({ type: 'update_setup', teamId: t.id });
-                          }}
-                          className={`px-2 py-1.5 rounded-lg border flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
-                            myParticipant?.teamId === t.id
-                              ? 'bg-slate-800 border-amber-400 text-white'
-                              : 'bg-slate-950 border-white/10 text-slate-300'
-                          }`}
-                        >
-                          <ClubCrest team={t} className="w-5 h-5 shrink-0" />
-                          <span className="truncate">{t.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   <div className="flex flex-wrap gap-2.5">
                     {role === 'guest' && (
@@ -909,55 +1056,72 @@ export const OnlineView: React.FC<Props> = ({
                   </button>
                 </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-extrabold uppercase text-emerald-300">Seu Clube para Jogar</div>
-                    <button
-                      type="button"
-                      onClick={() => setCrestPickerOpen(true)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[11px] font-extrabold text-amber-300 cursor-pointer"
-                    >
-                      Menu com Escudos
-                    </button>
-                  </div>
-                  <select
-                    value={selectedLeagueId}
-                    onChange={(e) => {
-                      const nl = e.target.value;
-                      setSelectedLeagueId(nl);
-                      const first = TEAMS.find((t) => t.leagueId === nl);
-                      if (first) setSelectedTeamId(first.id);
-                    }}
-                    className="w-full bg-slate-950 border border-white/15 rounded-lg px-3 py-2 text-xs font-bold text-white"
-                  >
-                    {LEAGUES.map((l) => (
-                      <option key={l.id} value={l.id}>{l.name}</option>
-                    ))}
-                  </select>
-                  <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
-                    {leagueTeams.map((t) => (
+                {(() => {
+                  const lobbyTeam = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-extrabold uppercase text-emerald-300">Seu Clube para Jogar</div>
+                        <button
+                          type="button"
+                          onClick={() => setUseAwayKit((v) => !v)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[11px] font-bold text-white cursor-pointer"
+                        >
+                          Uniforme: {useAwayKit ? 'Reserva' : 'Titular'}
+                        </button>
+                      </div>
                       <button
-                        key={t.id}
                         type="button"
-                        onClick={() => setSelectedTeamId(t.id)}
-                        className={`px-2 py-1.5 rounded-lg border flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
-                          selectedTeamId === t.id ? 'bg-slate-800 border-amber-400 text-white' : 'bg-slate-950 border-white/10 text-slate-300'
-                        }`}
+                        onClick={() => setCrestPickerMode('match')}
+                        className="w-full bg-slate-950/90 hover:bg-slate-900 border-2 border-amber-400/40 hover:border-amber-400 rounded-2xl p-3.5 flex items-center gap-3.5 text-left cursor-pointer transition"
                       >
-                        <ClubCrest team={t} className="w-5 h-5 shrink-0" />
-                        <span className="truncate">{t.name}</span>
+                        <ClubCrest team={lobbyTeam} className="w-14 h-14 shrink-0" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-black text-white truncate">{lobbyTeam.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black font-mono">
+                              {lobbyTeam.ovr}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            Estrela: {[...lobbyTeam.players].sort((a, b) => b.ovr - a.ovr)[0]?.name || lobbyTeam.players[0]?.name}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <KitSwatch team={lobbyTeam} useAway={useAwayKit} className="w-6 h-6" />
+                            <span className="text-[11px] font-extrabold text-amber-300">
+                              Escolher pelo Escudo (FIFA) →
+                            </span>
+                          </div>
+                        </div>
                       </button>
-                    ))}
-                  </div>
-                </div>
+                    </div>
+                  );
+                })()}
 
-                <button
-                  type="button"
-                  onClick={createRoom}
-                  className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-sm font-black uppercase text-slate-950 cursor-pointer shadow-lg"
-                >
-                  Criar Nova Sala Online
-                </button>
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={!wsConnected}
+                    onClick={startQuickMatch}
+                    className={`w-full min-h-[44px] rounded-xl text-sm font-black uppercase cursor-pointer shadow-lg transition disabled:opacity-40 ${
+                      matchmakingWaiting
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950'
+                    }`}
+                  >
+                    {matchmakingWaiting
+                      ? `Procurando Adversário (#${matchmakingPos}) — Cancelar`
+                      : 'Partida Rápida (Supervisor)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!wsConnected}
+                    onClick={createRoom}
+                    className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 disabled:opacity-40 text-sm font-black uppercase text-slate-950 cursor-pointer shadow-lg"
+                  >
+                    Criar Nova Sala Online
+                  </button>
+                </div>
               </div>
 
               <div className="lg:col-span-7 bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-3.5">
@@ -1119,16 +1283,26 @@ export const OnlineView: React.FC<Props> = ({
       )}
 
       <TeamPickerModal
-        open={crestPickerOpen}
-        title="Escolher Clube com Escudos"
-        selectedTeamId={room ? myParticipant?.teamId || selectedTeamId : selectedTeamId}
+        open={crestPickerMode !== null}
+        title={crestPickerMode === 'fav' ? 'Escolher Clube do Coração' : 'Escolher Clube com Escudos (FIFA)'}
+        selectedTeamId={
+          crestPickerMode === 'fav'
+            ? favTeamId
+            : room
+              ? myParticipant?.teamId || selectedTeamId
+              : selectedTeamId
+        }
         initialLeagueId={selectedLeagueId}
         onSelect={(team, lid) => {
           setSelectedLeagueId(lid);
-          setSelectedTeamId(team.id);
-          if (room) sendWs({ type: 'update_setup', teamId: team.id });
+          if (crestPickerMode === 'fav') {
+            setFavTeamId(team.id);
+          } else {
+            setSelectedTeamId(team.id);
+            if (room) sendWs({ type: 'update_setup', teamId: team.id });
+          }
         }}
-        onClose={() => setCrestPickerOpen(false)}
+        onClose={() => setCrestPickerMode(null)}
       />
     </div>
   );

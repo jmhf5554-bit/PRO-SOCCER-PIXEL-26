@@ -1,4 +1,4 @@
-import { PlayerSpec, SkinToneId, TeamSpec } from '../types';
+import { CelebrateVariant, PlayerSpec, SkinToneId, TeamSpec } from '../types';
 
 const SKIN_TONES: Record<SkinToneId, { base: string; shade: string; highlight: string }> = {
   fair:  { base: '#f5caa4', shade: '#ce8f64', highlight: '#ffebd6' },
@@ -16,6 +16,7 @@ export interface SpriteOpts {
   shadow?: boolean;
   isReferee?: boolean;
   animTime?: number;
+  celebrateVariant?: CelebrateVariant;
 }
 
 interface ColorRamp {
@@ -103,8 +104,7 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   ];
 }
 
-// 16-bit Pixel Art Hue-Shifted 3-Tone Ramp Generator
-// Warm-lifts highlights and cool-shifts shadows toward deep indigo/slate
+// True-color Pixel Art 3-Tone Ramp Generator (preserves pure black, white, and red without purple/indigo tinting)
 export function buildColorRamp(hex: string): ColorRamp {
   const cached = rampCache.get(hex);
   if (cached) return cached;
@@ -112,36 +112,35 @@ export function buildColorRamp(hex: string): ColorRamp {
   const [r, g, b] = hexToRgb(hex);
   const [h, s, l] = rgbToHsl(r, g, b);
 
-  // Lift near-black kits slightly so pixel folds remain legible
-  const baseL = l < 0.12 ? 0.16 : l;
-  const baseRgb = l < 0.12 ? hslToRgb(h, Math.min(1, s + 0.08), baseL) : [r, g, b];
+  // Neutral / grayscale / pure black / pure white stay true neutral without blue/purple hue shifts
+  if (s < 0.12) {
+    const baseL = l < 0.08 ? 0.08 : l;
+    const baseRgb = l < 0.08 ? hslToRgb(0, 0, baseL) : [r, g, b];
+    const hiRgb = hslToRgb(0, 0, Math.min(0.96, baseL + 0.12));
+    const shRgb = hslToRgb(0, 0, Math.max(0.03, baseL - 0.12));
+    const dpRgb = hslToRgb(0, 0, Math.max(0.02, baseL - 0.2));
+    const ramp: ColorRamp = {
+      highlight: rgbToHex(hiRgb[0], hiRgb[1], hiRgb[2]),
+      base: rgbToHex(baseRgb[0], baseRgb[1], baseRgb[2]),
+      shadow: rgbToHex(shRgb[0], shRgb[1], shRgb[2]),
+      deep: rgbToHex(dpRgb[0], dpRgb[1], dpRgb[2])
+    };
+    rampCache.set(hex, ramp);
+    return ramp;
+  }
 
-  // Highlight shifts warmer (toward yellow 55deg) or brighter cyan for blues
-  const hiTargetHue = h >= 170 && h <= 265 ? 195 : 52;
-  const hiHue = s < 0.12 ? 205 : h + (hiTargetHue - h) * 0.18;
-  const hiRgb = hslToRgb(
-    hiHue,
-    Math.min(1, s * 0.92 + (s < 0.12 ? 0.08 : 0)),
-    Math.min(0.95, baseL + 0.16)
-  );
+  // Keep reds deep crimson/scarlet in shadows instead of shifting toward purple/magenta
+  const isRedBand = h >= 330 || h <= 25;
+  const hiHue = isRedBand ? (h > 330 ? 356 : h) : h;
+  const shHue = isRedBand ? (h >= 335 || h <= 15 ? 354 : h) : h;
 
-  // Shadow shifts cooler toward indigo/navy (232deg) with richer saturation
-  const shTargetHue = 232;
-  let hueDiff = shTargetHue - h;
-  if (hueDiff > 180) hueDiff -= 360;
-  if (hueDiff < -180) hueDiff += 360;
-  const shHue = s < 0.1 ? 222 : h + hueDiff * 0.22;
-  const shRgb = hslToRgb(
-    shHue,
-    Math.min(1, s + (s < 0.1 ? 0.14 : 0.08)),
-    Math.max(0.11, baseL - 0.17)
-  );
-
-  const dpRgb = hslToRgb(shHue, Math.min(1, s + 0.15), Math.max(0.06, baseL - 0.28));
+  const hiRgb = hslToRgb(hiHue, Math.min(1, s * 0.96), Math.min(0.92, l + 0.12));
+  const shRgb = hslToRgb(shHue, Math.min(1, s * 1.02), Math.max(0.1, l - 0.14));
+  const dpRgb = hslToRgb(shHue, Math.min(1, s * 1.05), Math.max(0.06, l - 0.24));
 
   const ramp: ColorRamp = {
     highlight: rgbToHex(hiRgb[0], hiRgb[1], hiRgb[2]),
-    base: rgbToHex(baseRgb[0], baseRgb[1], baseRgb[2]),
+    base: rgbToHex(r, g, b),
     shadow: rgbToHex(shRgb[0], shRgb[1], shRgb[2]),
     deep: rgbToHex(dpRgb[0], dpRgb[1], dpRgb[2])
   };
@@ -680,24 +679,15 @@ function paintPixelTorso(
         if (dy === 0 || dy === 1) col = shirtC2;
       }
 
-      // 3-Tone Hue-Shifted Directional Fabric Shading (Top-left light, Bottom-right shadow)
-      const ramp = buildColorRamp(col);
-      if (dy <= 1 && dx < w - 2) {
-        col = ramp.highlight;
-      } else if (dx >= w - 2 || dy === h - 1) {
-        col = ramp.shadow;
-      } else {
-        col = ramp.base;
-      }
+      // Flat, clean authentic club colors without artificial directional highlight/shadow bands
       g.set(tx + dx, ty + dy, col);
     }
   }
   // Collar V + subtle chest badge pixel
-  const c2Ramp = buildColorRamp(shirtC2);
-  g.rect(tx + Math.floor(w / 2) - 1, ty, 2, 1, c2Ramp.highlight);
-  g.set(tx + Math.floor(w / 2), ty + 1, c2Ramp.shadow);
+  g.rect(tx + Math.floor(w / 2) - 1, ty, 2, 1, shirtC2);
+  g.set(tx + Math.floor(w / 2), ty + 1, shirtC2);
   if (!isRef) {
-    g.set(tx + w - 3, ty + 2, c2Ramp.highlight);
+    g.set(tx + w - 3, ty + 2, shirtC2);
   }
 }
 
@@ -738,7 +728,8 @@ export function drawHDPlayerSprite(
     ctx.fillRect(Math.round(px - sw / 3 + 2 * s), Math.round(py - 2 * s), Math.round((sw * 2) / 3), sh + 2);
   }
 
-  const cacheKey = `${team.id}|${useAway ? 1 : 0}|${player.num}|${player.skin}|${player.hair}|${player.hairColor}|${player.beard ? 1 : 0}|${player.headband || ''}|${player.boots}|${isGK ? 1 : 0}|${isRef ? 1 : 0}|${action}|${animSlot}|${dir}|${action === 'dive' ? diveDir : 0}`;
+  const celebrateVariant = opts.celebrateVariant || 'siuuu';
+  const cacheKey = `${team.id}|${useAway ? 1 : 0}|${player.num}|${player.skin}|${player.hair}|${player.hairColor}|${player.beard ? 1 : 0}|${player.headband || ''}|${player.boots}|${isGK ? 1 : 0}|${isRef ? 1 : 0}|${action}|${animSlot}|${dir}|${action === 'dive' ? diveDir : 0}|${action === 'celebrate' ? celebrateVariant : ''}`;
   let cached = playerFrameCache.get(cacheKey);
 
   const gridW = 34;
@@ -778,7 +769,7 @@ export function drawHDPlayerSprite(
     const drawArmPix = (sx: number, sy: number, hx: number, hy: number, isBack: boolean) => {
       const mx = Math.round(sx + (hx - sx) * 0.45);
       const my = Math.round(sy + (hy - sy) * 0.45);
-      g.line(sx, sy, mx, my, isBack ? shirtRamp.shadow : shirtRamp.highlight, 2);
+      g.line(sx, sy, mx, my, isBack ? shirtRamp.shadow : shirtRamp.base, 2);
       g.line(mx, my, hx, hy, isBack ? skin.shade : skin.base, 2);
       if (isGK) {
         g.rect(hx - 1, hy - 1, 3, 3, '#f8fafc');
@@ -788,9 +779,7 @@ export function drawHDPlayerSprite(
 
     const paintShorts = (sx: number, sy: number, sw: number, sh: number) => {
       g.rect(sx, sy, sw, sh, shortsRamp.base);
-      g.rect(sx, sy, Math.max(2, Math.floor(sw * 0.4)), 1, shortsRamp.highlight);
       g.rect(sx + Math.floor(sw * 0.5), sy + sh - 1, Math.ceil(sw * 0.5), 1, shortsRamp.shadow);
-      g.set(sx + Math.floor(sw * 0.5), sy + sh - 2, shortsRamp.shadow);
     };
 
     if (action === 'dive') {
@@ -833,12 +822,34 @@ export function drawHDPlayerSprite(
       drawArmPix(cx - 4 - dir * 2, cy - 3, cx - 9 - dir * 2, cy + 2, true);
       drawArmPix(cx + 3 - dir * 2, cy - 3, cx + 6 - dir * 2, cy - 7, false);
       paintPixelHead(g, cx - dir * 6, cy - 9, player, skin, dir, action);
+    } else if (action === 'celebrate' && celebrateVariant === 'slide') {
+      // Knee slide celebration low on turf with one fist raised
+      const cx = 16;
+      const hipY = 27;
+      const torsoY = 19;
+      drawLegPix(cx - 2, hipY, cx - dir * 7, 32, true);
+      drawLegPix(cx + 1, hipY, cx + dir * 4, 32, false);
+      paintShorts(cx - 5, hipY - 1, 10, 4);
+      paintPixelTorso(g, cx - 5, torsoY, 10, 8, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+      drawArmPix(cx - dir * 4, torsoY + 2, cx - dir * 8, torsoY + 6, true);
+      drawArmPix(cx + dir * 4, torsoY + 1, cx + dir * 6, torsoY - 7, false);
+      paintPixelHead(g, cx, torsoY - 6, player, skin, dir, action);
     } else {
       // Crisp 4-frame stepped cycle for run / celebrate, crisp stance for idle / kick
       const runStrides = [4, 0, -4, 0];
       const runBobs = [0, -1, 0, -1];
-      const celBobs = [0, -2, -3, -1];
-      const celStrides = [2, 0, -2, 0];
+      const celBobs =
+        celebrateVariant === 'siuuu'
+          ? [-1, -5, -6, -2]
+          : celebrateVariant === 'dance'
+          ? [0, -2, 0, -2]
+          : [0, -2, -3, -1];
+      const celStrides =
+        celebrateVariant === 'siuuu'
+          ? [4, 5, 4, 2]
+          : celebrateVariant === 'airplane'
+          ? [3, -1, 3, -1]
+          : [2, 0, -2, 0];
 
       const stride =
         action === 'run'
@@ -856,14 +867,60 @@ export function drawHDPlayerSprite(
       const kickUp = action === 'kick' ? -3 : 0;
 
       const cx = 16;
-      const footY = 31;
+      const footY = 31 + (action === 'celebrate' && celebrateVariant === 'siuuu' && animSlot >= 1 && animSlot <= 2 ? -3 : 0);
       const hipY = 24 + bob;
       const torsoY = 16 + bob;
-      const headY = 10 + bob;
+      const headY = 10 + bob + (action === 'celebrate' && celebrateVariant === 'bow' && animSlot % 2 === 1 ? 2 : 0);
+
+      // Variant-specific celebratory arm coordinates
+      let backArmX = cx - dir * 5 - Math.round(stride * 0.8);
+      let backArmY = torsoY + 6;
+      let frontArmX = cx + dir * 5 + Math.round(stride * 0.8);
+      let frontArmY = torsoY + 6;
+
+      if (action === 'celebrate') {
+        if (celebrateVariant === 'siuuu') {
+          backArmX = cx - 9;
+          backArmY = animSlot === 1 ? torsoY - 5 : torsoY + 5;
+          frontArmX = cx + 9;
+          frontArmY = animSlot === 1 ? torsoY - 5 : torsoY + 5;
+        } else if (celebrateVariant === 'airplane') {
+          backArmX = cx - 10;
+          backArmY = torsoY + (animSlot % 2 === 0 ? 0 : 2);
+          frontArmX = cx + 10;
+          frontArmY = torsoY + (animSlot % 2 === 0 ? 2 : 0);
+        } else if (celebrateVariant === 'dance') {
+          backArmX = cx - 7;
+          backArmY = animSlot % 2 === 0 ? torsoY - 4 : torsoY + 4;
+          frontArmX = cx + 7;
+          frontArmY = animSlot % 2 === 0 ? torsoY + 4 : torsoY - 4;
+        } else if (celebrateVariant === 'heart') {
+          backArmX = cx - 2;
+          backArmY = torsoY - 6;
+          frontArmX = cx + 2;
+          frontArmY = torsoY - 6;
+        } else if (celebrateVariant === 'flex') {
+          backArmX = cx - 6;
+          backArmY = torsoY - 3;
+          frontArmX = cx + 6;
+          frontArmY = torsoY - 3;
+        } else if (celebrateVariant === 'salute') {
+          backArmX = cx - dir * 5;
+          backArmY = torsoY + 5;
+          frontArmX = cx + dir * 2;
+          frontArmY = headY + 1;
+        } else if (celebrateVariant === 'bow') {
+          backArmX = cx - 7;
+          backArmY = torsoY + 5;
+          frontArmX = cx + 7;
+          frontArmY = torsoY + 5;
+        } else {
+          backArmY = torsoY - 5;
+          frontArmY = torsoY - 6;
+        }
+      }
 
       // Back arm
-      const backArmX = cx - dir * 5 - Math.round(stride * 0.8);
-      const backArmY = action === 'celebrate' ? torsoY - 5 : torsoY + 6;
       drawArmPix(cx - dir * 4, torsoY + 1, backArmX, backArmY, true);
 
       // Legs
@@ -880,8 +937,6 @@ export function drawHDPlayerSprite(
       paintPixelHead(g, cx, headY, player, skin, dir, action);
 
       // Front arm
-      const frontArmX = cx + dir * 5 + Math.round(stride * 0.8);
-      const frontArmY = action === 'celebrate' ? torsoY - 6 : torsoY + 6;
       drawArmPix(cx + dir * 4, torsoY + 1, frontArmX, frontArmY, false);
     }
 

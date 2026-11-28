@@ -128,6 +128,16 @@ export interface OnlineGuestInput {
   switchJust: boolean;
 }
 
+export type CelebrateVariant =
+  | 'siuuu'
+  | 'airplane'
+  | 'slide'
+  | 'dance'
+  | 'heart'
+  | 'flex'
+  | 'salute'
+  | 'bow';
+
 export interface OnlineSyncedState {
   state: string;
   elapsed: number;
@@ -155,6 +165,7 @@ export interface OnlineSyncedState {
     diveDir: number;
     ejected: boolean;
     stamina: number;
+    celebrateVariant?: CelebrateVariant;
   }[];
 }
 

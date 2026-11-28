@@ -5,6 +5,7 @@ import { ClubCrest } from '../components/ClubPreview';
 import { MobileControls, TouchInputState, createEmptyTouchInput } from '../components/MobileControls';
 import { DIFFICULTIES, getTeamBench } from '../data/leagues';
 import {
+  CelebrateVariant,
   FormationId,
   MatchConfig,
   MatchResult,
@@ -59,6 +60,41 @@ interface PlayerEntity {
   shieldTimer: number;
   feintCooldown: number;
   offsideFlagged: boolean;
+  celebrateVariant?: CelebrateVariant;
+}
+
+const GOAL_CELEBRATIONS: { label: string; variant: CelebrateVariant; iconic?: boolean }[] = [
+  { label: 'SIUUU! (Salto Clássico)', variant: 'siuuu', iconic: true },
+  { label: 'Aviãozinho da Torcida', variant: 'airplane', iconic: true },
+  { label: 'Deslizada de Joelho', variant: 'slide', iconic: true },
+  { label: 'Coração pra Arquibancada', variant: 'heart', iconic: true },
+  { label: 'Samba & Passinho do Gol', variant: 'dance', iconic: true },
+  { label: 'Continência do Capitão', variant: 'salute', iconic: true },
+  { label: 'Mostrando o Músculo!', variant: 'flex', iconic: true },
+  { label: 'Reverência ao Estádio', variant: 'bow', iconic: true },
+  { label: 'Giro no Ar + Soco no Vento', variant: 'siuuu' },
+  { label: 'Voo do Artilheiro', variant: 'airplane' },
+  { label: 'Carrinho na Bandeirinha', variant: 'slide' },
+  { label: 'Dancinha do Vestiário', variant: 'dance' },
+  { label: 'Coração Duplo ao Vivo', variant: 'heart' },
+  { label: 'Pose de Gigante', variant: 'flex' },
+  { label: 'Bateu Continência!', variant: 'salute' },
+  { label: 'Aplauso pra Galera', variant: 'bow' },
+  { label: 'Explosão de Alegria!', variant: 'siuuu' },
+  { label: 'Passinho do Hexa', variant: 'dance' },
+  { label: 'Asas Abertas no Gramado', variant: 'airplane' },
+  { label: 'Deslizou na Grama Molhada', variant: 'slide' }
+];
+
+function distToSeg(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const vx = x2 - x1;
+  const vy = y2 - y1;
+  const wx = px - x1;
+  const wy = py - y1;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 0.0001) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / lenSq));
+  return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
 }
 
 interface Particle {
@@ -97,6 +133,7 @@ interface ReplayFrame {
     action: PlayerEntity['action'];
     diveDir: number;
     ejected: boolean;
+    celebrateVariant?: CelebrateVariant;
   }[];
   refX: number;
   refY: number;
@@ -367,12 +404,14 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       const list = team.players.map((p, idx) => {
         const spec = side === 'home' && idx === lockedIdx && config.customPlayer ? config.customPlayer : p;
         const form = coords[idx] || coords[4];
-        const ovrBoost = (spec.ovr - 78) * 1.1;
-        const paceBoost = spec.pace ? (spec.pace - 75) * 0.9 : 0;
-        const baseSpeed =
+        const ovrBoost = (spec.ovr - 75) * 1.45;
+        const paceBoost = spec.pace ? (spec.pace - 75) * 0.95 : 0;
+        const baseSpeed = Math.max(
+          82,
           (spec.role === 'ATA' ? 148 : spec.role === 'MEI' ? 142 : spec.role === 'ZAG' ? 136 : 124) +
-          ovrBoost +
-          paceBoost;
+            ovrBoost +
+            paceBoost
+        );
         const hx = Math.max(-460, Math.min(460, form.x * dir + (idx > 0 ? tacOff : 0)));
         const hy = form.y * dir;
 
@@ -442,6 +481,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       netRippleRight: 0,
       lastGoalTeam: 'home' as 'home' | 'away',
       lastScorer: null as PlayerEntity | null,
+      celebrateVariant: 'siuuu' as CelebrateVariant,
+      celebrationLabel: '',
       bannerText: isTraining ? 'ARENA DE TREINO' : isOnline ? 'PARTIDA ONLINE' : 'TRANSMISSÃO AO VIVO',
       bannerSub: isTraining
         ? 'Treine chutes, passes, cruzamentos e drible'
@@ -587,6 +628,94 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       }
     };
 
+    const setupSetPiece = (kind: 'free_kick' | 'penalty', side: 'home' | 'away', x: number, y: number) => {
+      const attackDir = side === 'home' ? 1 : -1;
+      const defSide = side === 'home' ? 'away' : 'home';
+      const taker =
+        g.players.find((p) => !p.ejected && p.side === side && p.slot === 'MEI1') ||
+        g.players.find((p) => !p.ejected && p.side === side && p.slot !== 'GOL') ||
+        g.players.find((p) => !p.ejected && p.side === side)!;
+      const defGK = g.players.find((p) => !p.ejected && p.side === defSide && p.slot === 'GOL') || null;
+
+      g.ball.owner = null;
+      g.ball.vx = 0;
+      g.ball.vy = 0;
+      g.ball.vz = 0;
+      g.ball.z = 0;
+      g.ball.curve = 0;
+
+      if (kind === 'penalty') {
+        const spotX = (PITCH.halfW - 82) * attackDir;
+        g.ball.x = spotX;
+        g.ball.y = 0;
+        taker.x = spotX - attackDir * 24;
+        taker.y = 0;
+        taker.dirX = attackDir;
+        taker.dirY = 0;
+        if (defGK) {
+          defGK.x = (PITCH.halfW - 10) * attackDir;
+          defGK.y = 0;
+          defGK.dirX = -attackDir;
+        }
+        let idx = 0;
+        for (const pl of g.players) {
+          if (pl.ejected || pl === taker || pl === defGK) continue;
+          pl.x = spotX - attackDir * (95 + (idx % 3) * 24);
+          pl.y = -110 + idx * 32;
+          pl.dirX = attackDir;
+          pl.action = 'idle';
+          idx++;
+        }
+        g.bannerText = 'PÊNALTI!';
+        g.bannerSub = `${side === 'home' ? config.homeTeam.name : config.awayTeam.name} na marca da cal`;
+      } else {
+        g.ball.x = x;
+        g.ball.y = y;
+        taker.x = x - attackDir * 14;
+        taker.y = y;
+        taker.dirX = attackDir;
+        taker.dirY = 0;
+        const goalX = PITCH.halfW * attackDir;
+        const gx = goalX - x;
+        const gy = 0 - y;
+        const gDist = Math.hypot(gx, gy) || 1;
+        const wx = x + (gx / gDist) * Math.min(92, gDist * 0.45);
+        const wy = y + (gy / gDist) * Math.min(92, gDist * 0.45);
+        const wallPlayers = g.players.filter((p) => !p.ejected && p.side === defSide && p.slot !== 'GOL').slice(0, 3);
+        wallPlayers.forEach((wp, wi) => {
+          wp.x = wx;
+          wp.y = wy + (wi - 1) * 16;
+          wp.dirX = -attackDir;
+          wp.action = 'idle';
+        });
+        g.bannerText = 'COBRANÇA DE FALTA';
+        g.bannerSub = `${side === 'home' ? config.homeTeam.abbr : config.awayTeam.abbr} · W/S Mira · A/D Curva · Espaço/K Chuta`;
+      }
+
+      g.bannerTimer = 1.65;
+      g.setPiece = {
+        kind,
+        side,
+        taker,
+        gk: defGK,
+        aimY: 0,
+        curve: 0,
+        gkChoice: 0,
+        aiTimer: 1.15
+      };
+      if (side === 'home') g.activeHome = taker;
+      g.p1Charging = false;
+      g.p1Power = 0;
+      g.state = 'SET_PIECE';
+      AudioFX.playWhistle('foul');
+      announce(
+        kind === 'penalty'
+          ? `PÊNALTI MARCADO para o ${side === 'home' ? config.homeTeam.name : config.awayTeam.name}!`
+          : `Falta marcada! Vai cobrar o ${side === 'home' ? config.homeTeam.name : config.awayTeam.name}.`,
+        true
+      );
+    };
+
     const setupTrainingDrill = (mode: 'free' | 'free_kicks' | 'penalties' | 'finishing_cross') => {
       g.training.waitingReset = false;
       g.training.resetTimer = 0;
@@ -627,10 +756,17 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
       // finishing_cross
       resetPositions('home');
-      const striker = g.players.find((p) => p.side === 'home' && p.slot === 'ATA') || g.activeHome;
-      const winger = g.players.find((p) => p.side === 'home' && p.slot === 'MEI1');
-      const awayGK = g.players.find((p) => p.side === 'away' && p.slot === 'GOL');
-      const awayCB = g.players.find((p) => p.side === 'away' && p.slot !== 'GOL');
+      const striker =
+        g.players.find((p) => !p.ejected && p.side === 'home' && p.slot === 'ATA') ||
+        g.activeHome ||
+        g.players.find((p) => !p.ejected && p.side === 'home' && p.slot !== 'GOL') ||
+        null;
+      const winger =
+        g.players.find((p) => !p.ejected && p.side === 'home' && p.slot === 'MEI1' && p !== striker) ||
+        g.players.find((p) => !p.ejected && p.side === 'home' && p.slot !== 'GOL' && p !== striker) ||
+        null;
+      const awayGK = g.players.find((p) => !p.ejected && p.side === 'away' && p.slot === 'GOL');
+      const awayCB = g.players.find((p) => !p.ejected && p.side === 'away' && p.slot !== 'GOL');
       g.training.flankSign = g.training.flankSign * -1;
 
       for (const pl of g.players) {
@@ -662,11 +798,11 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         awayCB.x = 395;
         awayCB.y = g.training.flankSign * 45;
       }
-      g.training.crossPending = true;
-      g.training.crossTimer = 0.7;
+      g.training.crossPending = Boolean(winger);
+      g.training.crossTimer = 0.65;
       g.state = 'PLAYING';
       g.bannerText = 'CRUZAMENTO & VOLEIO';
-      g.bannerSub = 'Posicione-se na área e aperte K com a bola no ar!';
+      g.bannerSub = 'Posicione-se na área e aperte Espaço/K com a bola no ar!';
       g.bannerTimer = 1.4;
     };
 
@@ -748,6 +884,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               target.diveDir = sp.diveDir;
               target.ejected = sp.ejected;
               target.stamina = sp.stamina;
+              target.celebrateVariant = sp.celebrateVariant;
             }
             if (st.state === 'ENDED') {
               finishGameNow();
@@ -1000,12 +1137,15 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         targetY = Math.max(-PITCH.goalHalfW + 5, Math.min(PITCH.goalHalfW - 5, baseY + (Math.random() - 0.5) * 7));
       }
 
+      const p = Math.max(0.22, Math.min(1, power));
+      const statShoot = shooter.data.shooting ?? shooter.data.ovr;
+      const shotBoost = (statShoot - 75) * 2.15;
+      const weakScatter = shooter.data.ovr < 68 ? (Math.random() - 0.5) * 22 : 0;
+      targetY = Math.max(-PITCH.goalHalfW - 8, Math.min(PITCH.goalHalfW + 8, targetY + weakScatter));
       const dx = goalX - g.ball.x;
       const dy = targetY - g.ball.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const p = Math.max(0.22, Math.min(1, power));
-      const shotBoost = shooter.data.shooting ? (shooter.data.shooting - 75) * 1.85 : 0;
-      const spd = 365 + p * 285 + shotBoost + (isVolley ? 48 : 0);
+      const spd = Math.max(290, 365 + p * 285 + shotBoost + (isVolley ? 48 : 0));
       const finCurve = curveAmount !== 0 ? curveAmount : aimY !== 0 ? -aimY * 32 : 0;
 
       g.ball.prevTouchPlayer = g.ball.lastTouchPlayer;
@@ -1081,94 +1221,6 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       }
       if (side === 'home') g.activeHome = best;
       else g.activeAway = best;
-    };
-
-    const setupSetPiece = (kind: 'free_kick' | 'penalty', side: 'home' | 'away', x: number, y: number) => {
-      const attackDir = side === 'home' ? 1 : -1;
-      const defSide = side === 'home' ? 'away' : 'home';
-      const taker =
-        g.players.find((p) => !p.ejected && p.side === side && p.slot === 'MEI1') ||
-        g.players.find((p) => !p.ejected && p.side === side && p.slot !== 'GOL') ||
-        g.players.find((p) => !p.ejected && p.side === side)!;
-      const defGK = g.players.find((p) => !p.ejected && p.side === defSide && p.slot === 'GOL') || null;
-
-      g.ball.owner = null;
-      g.ball.vx = 0;
-      g.ball.vy = 0;
-      g.ball.vz = 0;
-      g.ball.z = 0;
-      g.ball.curve = 0;
-
-      if (kind === 'penalty') {
-        const spotX = (PITCH.halfW - 82) * attackDir;
-        g.ball.x = spotX;
-        g.ball.y = 0;
-        taker.x = spotX - attackDir * 24;
-        taker.y = 0;
-        taker.dirX = attackDir;
-        taker.dirY = 0;
-        if (defGK) {
-          defGK.x = (PITCH.halfW - 10) * attackDir;
-          defGK.y = 0;
-          defGK.dirX = -attackDir;
-        }
-        let idx = 0;
-        for (const pl of g.players) {
-          if (pl.ejected || pl === taker || pl === defGK) continue;
-          pl.x = spotX - attackDir * (95 + (idx % 3) * 24);
-          pl.y = -110 + idx * 32;
-          pl.dirX = attackDir;
-          pl.action = 'idle';
-          idx++;
-        }
-        g.bannerText = 'PÊNALTI!';
-        g.bannerSub = `${side === 'home' ? config.homeTeam.name : config.awayTeam.name} na marca da cal`;
-      } else {
-        g.ball.x = x;
-        g.ball.y = y;
-        taker.x = x - attackDir * 14;
-        taker.y = y;
-        taker.dirX = attackDir;
-        taker.dirY = 0;
-        const goalX = PITCH.halfW * attackDir;
-        const gx = goalX - x;
-        const gy = 0 - y;
-        const gDist = Math.hypot(gx, gy) || 1;
-        const wx = x + (gx / gDist) * Math.min(92, gDist * 0.45);
-        const wy = y + (gy / gDist) * Math.min(92, gDist * 0.45);
-        const wallPlayers = g.players.filter((p) => !p.ejected && p.side === defSide && p.slot !== 'GOL').slice(0, 3);
-        wallPlayers.forEach((wp, wi) => {
-          wp.x = wx;
-          wp.y = wy + (wi - 1) * 16;
-          wp.dirX = -attackDir;
-          wp.action = 'idle';
-        });
-        g.bannerText = 'COBRANÇA DE FALTA';
-        g.bannerSub = `${side === 'home' ? config.homeTeam.abbr : config.awayTeam.abbr} · W/S Mira · A/D Curva · Espaço/K Chuta`;
-      }
-
-      g.bannerTimer = 1.65;
-      g.setPiece = {
-        kind,
-        side,
-        taker,
-        gk: defGK,
-        aimY: 0,
-        curve: 0,
-        gkChoice: 0,
-        aiTimer: 1.15
-      };
-      if (side === 'home') g.activeHome = taker;
-      g.p1Charging = false;
-      g.p1Power = 0;
-      g.state = 'SET_PIECE';
-      AudioFX.playWhistle('foul');
-      announce(
-        kind === 'penalty'
-          ? `PÊNALTI MARCADO para o ${side === 'home' ? config.homeTeam.name : config.awayTeam.name}!`
-          : `Falta marcada! Vai cobrar o ${side === 'home' ? config.homeTeam.name : config.awayTeam.name}.`,
-        true
-      );
     };
 
     const callFoul = (offender: PlayerEntity, victim: PlayerEntity, fromBehind: boolean) => {
@@ -1251,7 +1303,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             action: p.action,
             diveDir: p.diveDir,
             ejected: p.ejected,
-            stamina: p.stamina
+            stamina: p.stamina,
+            celebrateVariant: p.celebrateVariant
           }))
         });
       }
@@ -1312,9 +1365,12 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         return;
       }
 
+      const cel = GOAL_CELEBRATIONS[Math.floor(Math.random() * GOAL_CELEBRATIONS.length)];
       g.state = 'GOAL_CELEBRATION';
-      g.stateTimer = 1.6;
+      g.stateTimer = 2.05;
       g.lastGoalTeam = scoringSide;
+      g.celebrateVariant = cel.variant;
+      g.celebrationLabel = cel.label;
       const team = scoringSide === 'home' ? config.homeTeam : config.awayTeam;
       if (scoringSide === 'home') {
         g.homeScore++;
@@ -1338,17 +1394,28 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           ? g.ball.lastTouchPlayer
           : g.players.find((p) => !p.ejected && p.side === scoringSide && p.slot === 'ATA') || null;
       g.lastScorer = scorer;
+      for (const pl of g.players) {
+        if (pl.side === scoringSide) {
+          pl.celebrateVariant =
+            pl === scorer
+              ? cel.variant
+              : Math.random() < 0.65
+              ? cel.variant
+              : GOAL_CELEBRATIONS[Math.floor(Math.random() * GOAL_CELEBRATIONS.length)].variant;
+        }
+      }
       const scorerTxt = scorer ? `${scorer.data.name}` : team.name;
       g.bannerText = 'GOOOOL!';
-      g.bannerSub = `${team.name.toUpperCase()} · ${scorerTxt}`;
-      g.bannerTimer = 1.6;
+      g.bannerSub = `${team.abbr} · ${scorerTxt} — ${cel.label}`;
+      g.bannerTimer = 2.05;
       g.crowdExcite = 1.0;
-      g.photoFlash = 0.35;
-      triggerShake(9.0, 0.35);
+      g.photoFlash = 0.42;
+      triggerShake(9.5, 0.36);
       spawnConfetti(g.ball.x, g.ball.y, team);
+      if (scorer) spawnConfetti(scorer.x, scorer.y, team);
       AudioFX.playWhistle('goal');
       AudioFX.playGoalCelebration();
-      announce(`GOOOOOOOL! É DO ${team.name.toUpperCase()}! ${scorerTxt} balança as redes!`, true);
+      announce(`GOOOOOOOL! ${scorerTxt} marca para o ${team.name}! Comemoração: ${cel.label}!`, true);
 
       g.replayFrames = g.replayBuffer.slice(-96);
       skipReplayRef.current = false;
@@ -1498,69 +1565,68 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       if (b.owner === pl) {
         const goalX = PITCH.halfW * dir;
         const distToGoal = Math.abs(goalX - pl.x);
-        if (distToGoal < 210 && Math.abs(pl.y) < 132 && Math.random() < diff.shotFreq) {
-          performShot(pl, 0.58 + Math.random() * 0.4, (Math.random() - 0.5) * 1.4);
+        const smartBoost = pl.side === 'away' ? diff.punishFactor : 0.45;
+        if (distToGoal < 245 && Math.abs(pl.y) < 142 && Math.random() < diff.shotFreq) {
+          const openCorner = (pl.y >= 0 ? -1 : 1) * (0.72 + Math.random() * 0.25);
+          performShot(pl, 0.65 + Math.random() * 0.35, openCorner);
           return { mx: 0, my: 0 };
         }
         const nearOpp = g.players
           .filter((o) => !o.ejected && o.side !== pl.side)
           .reduce((min, o) => Math.min(min, Math.hypot(o.x - pl.x, o.y - pl.y)), 999);
-        if (nearOpp < 52 && pl.aiPassCooldown <= 0 && Math.random() < diff.passRate) {
-          pl.aiPassCooldown = 0.6;
-          performPass(pl, dir, (Math.random() - 0.5) * 0.9, Math.random() < 0.3 ? 'through' : 'short');
+        if (nearOpp < 68 && pl.aiPassCooldown <= 0 && Math.random() < diff.passRate) {
+          pl.aiPassCooldown = Math.max(0.24, 0.68 - smartBoost * 0.38);
+          performPass(pl, dir, (Math.random() - 0.5) * 0.9, Math.random() < 0.42 ? 'through' : 'short');
           return { mx: 0, my: 0 };
         }
-        const tx = goalX - 75 * dir;
-        const ty = Math.max(-85, Math.min(85, pl.y + Math.sin(g.elapsed * 2.4 + pl.homeY) * 38));
-        return { mx: tx - pl.x, my: ty - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.94) };
+        const tx = goalX - 65 * dir;
+        const ty = Math.max(-92, Math.min(92, pl.y + Math.sin(g.elapsed * 2.8 + pl.homeY) * 44));
+        return { mx: tx - pl.x, my: ty - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.96) };
       }
 
       const tms = g.players.filter(
         (p) => !p.ejected && p.side === pl.side && p.slot !== 'GOL' && p !== g.activeHome && (!hasHumanAway || p !== g.activeAway)
       );
-      let closest: PlayerEntity | null = null;
-      let bestD = Infinity;
-      for (const tm of tms) {
-        const d = Math.hypot(tm.x - b.x, tm.y - b.y);
-        if (d < bestD) {
-          bestD = d;
-          closest = tm;
-        }
-      }
+      const ranked = [...tms].sort((a, b2) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(b2.x - b.x, b2.y - b.y));
+      const closest = ranked[0] || null;
+      const secondClosest = ranked[1] || null;
+      const bestD = closest ? Math.hypot(closest.x - b.x, closest.y - b.y) : 9999;
 
-      const pressDistBoost = pl.side === 'home' && mentalityRef.current === 'pressao_alta' ? 145 : 105;
+      const pressDistBoost = pl.side === 'home' && mentalityRef.current === 'pressao_alta' ? 155 : 112;
       const shouldPress =
-        (pl.side === 'away' && !hasHumanAway && pl === closest && bestD < diff.pressDist) ||
+        (pl.side === 'away' &&
+          !hasHumanAway &&
+          ((pl === closest && bestD < diff.pressDist) ||
+            (diff.punishFactor >= 0.72 && pl === secondClosest && oppHas && Math.hypot(pl.x - b.x, pl.y - b.y) < 165))) ||
         (pl.side === 'home' && !b.owner && pl === closest && bestD < pressDistBoost);
 
       if (shouldPress) {
         if (
           pl.side === 'away' &&
           oppHas &&
-          Math.hypot(pl.x - b.x, pl.y - b.y) < 34 &&
+          Math.hypot(pl.x - b.x, pl.y - b.y) < 36 &&
           pl.tackleCooldown <= 0 &&
           Math.random() < diff.tackleRate
         ) {
           performTackle(pl);
           return { mx: 0, my: 0 };
         }
-        return { mx: b.x - pl.x, my: b.y - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.94) };
+        return { mx: b.x - pl.x, my: b.y - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.96) };
       }
 
       let tx = pl.homeX + b.x * 0.46;
       let ty = pl.homeY + b.y * 0.34;
       if (teamHas && b.owner) {
-        tx += 118 * dir;
+        tx += 124 * dir;
         if (pl.data.role === 'ATA' || pl.data.role === 'MEI') {
-          const attackPush = pl.data.role === 'ATA' ? 148 : 96;
+          const attackPush = pl.data.role === 'ATA' ? 155 : 102;
           tx = Math.max(tx, b.x + attackPush * dir);
-          // Spread open into passing lanes away from ball carrier
           const laneSpread = pl.homeY >= 0 ? 52 : -52;
           const carrierOverlap = Math.abs(pl.y - b.owner.y) < 42 ? (pl.y >= b.owner.y ? 35 : -35) : 0;
           ty = pl.homeY * 0.72 + b.y * 0.18 + laneSpread * 0.25 + carrierOverlap;
         }
       } else if (oppHas) {
-        tx -= 65 * dir;
+        tx -= 72 * dir;
       }
       tx = Math.max(-PITCH.halfW + 45, Math.min(PITCH.halfW - 45, tx));
       ty = Math.max(-PITCH.halfH + 28, Math.min(PITCH.halfH - 28, ty));
@@ -1568,7 +1634,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       const dx = tx - pl.x;
       const dy = ty - pl.y;
       if (Math.hypot(dx, dy) < 10) return { mx: 0, my: 0 };
-      return { mx: dx, my: dy, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult * 0.92 : 0.94) };
+      return { mx: dx, my: dy, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult * 0.94 : 0.94) };
     };
 
     const recordSnapshot = () => {
@@ -1585,7 +1651,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           animTime: p.animTime,
           action: p.action,
           diveDir: p.diveDir,
-          ejected: p.ejected
+          ejected: p.ejected,
+          celebrateVariant: p.celebrateVariant
         })),
         refX: g.ref.x,
         refY: g.ref.y,
@@ -1610,9 +1677,11 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           target.data = incoming;
           target.stamina = 100;
           target.yellowCards = 0;
-          target.speed =
+          target.speed = Math.max(
+            82,
             (incoming.role === 'ATA' ? 148 : incoming.role === 'MEI' ? 142 : incoming.role === 'ZAG' ? 136 : 124) +
-            (incoming.ovr - 78) * 1.1;
+              (incoming.ovr - 75) * 1.45
+          );
           const nextBench = currentBench.map((b, i) => (i === benchIdx ? oldSpec : b));
           benchListRef.current = nextBench;
           setBenchList(nextBench);
@@ -1669,8 +1738,10 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           g.training.crossTimer -= dt;
           if (g.training.crossTimer <= 0) {
             g.training.crossPending = false;
-            const winger = g.players.find((p) => p.side === 'home' && p.slot === 'MEI1');
             const striker = g.activeHome;
+            const winger =
+              g.players.find((p) => !p.ejected && p.side === 'home' && p.slot === 'MEI1' && p !== striker) ||
+              g.players.find((p) => !p.ejected && p.side === 'home' && p.slot !== 'GOL' && p !== striker);
             if (winger && striker) {
               g.ball.owner = null;
               g.ball.pickupCooldown = 0.25;
@@ -1685,6 +1756,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               g.ball.vz = 175;
               winger.action = 'kick';
               winger.actionTimer = 0.25;
+              g.training.shotLive = true;
+              g.training.shotIdleTimer = -1.6;
               AudioFX.playKick(0.5);
               announce('Cruzamento na área! Bata de primeira!');
             }
@@ -1829,6 +1902,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       if (g.state === 'GOAL_CELEBRATION') {
         g.stateTimer -= dt;
         const scorer = g.lastScorer;
+        const variant = g.celebrateVariant;
         for (const pl of g.players) {
           if (pl.ejected) continue;
           if (pl.side === g.lastGoalTeam) {
@@ -1837,15 +1911,23 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               const dx = scorer.x - pl.x;
               const dy = scorer.y - pl.y;
               const d = Math.hypot(dx, dy) || 1;
-              if (d > 20) {
-                pl.x += (dx / d) * 75 * dt;
-                pl.y += (dy / d) * 75 * dt;
+              if (d > 24) {
+                pl.x += (dx / d) * 82 * dt;
+                pl.y += (dy / d) * 82 * dt;
                 pl.dirX = dx >= 0 ? 1 : -1;
               }
             } else {
-              pl.x += pl.dirX * 36 * dt;
+              if (variant === 'airplane' || variant === 'slide') {
+                pl.x += pl.dirX * (variant === 'slide' ? 58 : 48) * dt;
+              } else if (variant === 'siuuu') {
+                pl.x += pl.dirX * 32 * dt;
+              } else if (variant === 'dance') {
+                pl.y += Math.sin(pl.animTime * 1.5) * 28 * dt;
+              }
             }
-            pl.animTime += dt * 9;
+            pl.x = Math.max(-PITCH.halfW + 14, Math.min(PITCH.halfW - 14, pl.x));
+            pl.y = Math.max(-PITCH.halfH + 14, Math.min(PITCH.halfH - 14, pl.y));
+            pl.animTime += dt * 10;
             pl.frame = Math.floor(pl.animTime) % 4;
           } else {
             pl.action = 'idle';
@@ -2137,9 +2219,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         }
 
         if (pl.action === 'dive') {
-          pl.y += pl.diveDir * 155 * diff.gkSpeedMult * dt;
+          const gkDiveMult = pl.side === 'away' ? diff.gkSpeedMult : 1.08;
+          const diveSpd = (232 + (pl.data.ovr - 75) * 2.2) * gkDiveMult;
+          const gkLineX = pl.side === 'home' ? -PITCH.halfW + 16 : PITCH.halfW - 16;
+          pl.x += (gkLineX - pl.x) * Math.min(1, dt * 8);
+          pl.y += pl.diveDir * diveSpd * dt;
           pl.x = Math.max(-PITCH.halfW - 14, Math.min(PITCH.halfW + 14, pl.x));
-          pl.y = Math.max(-PITCH.halfH - 10, Math.min(PITCH.halfH + 10, pl.y));
+          pl.y = Math.max(-PITCH.goalHalfW - 22, Math.min(PITCH.goalHalfW + 22, pl.y));
           continue;
         }
 
@@ -2184,31 +2270,38 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             sprinting = true;
           }
         } else if (pl.slot === 'GOL') {
-          const gkX = pl.side === 'home' ? -PITCH.halfW + 18 : PITCH.halfW - 18;
-          const targetY = Math.max(-PITCH.goalHalfW + 8, Math.min(PITCH.goalHalfW - 8, g.ball.y * 0.72));
+          const gkX = pl.side === 'home' ? -PITCH.halfW + 16 : PITCH.halfW - 16;
+          const trackY = !g.ball.owner && ((pl.side === 'home' && g.ball.vx < -95) || (pl.side === 'away' && g.ball.vx > 95))
+            ? g.ball.y + g.ball.vy * Math.min(0.45, Math.abs(gkX - g.ball.x) / Math.max(95, Math.abs(g.ball.vx)))
+            : g.ball.y * 0.76;
+          const targetY = Math.max(-PITCH.goalHalfW + 6, Math.min(PITCH.goalHalfW - 6, trackY));
           const dx = gkX - pl.x;
           const dy = targetY - pl.y;
           const d = Math.hypot(dx, dy);
-          if (d > 3) {
+          if (d > 2) {
             mx = dx / d;
             my = dy / d;
           }
-          spd *= pl.side === 'away' ? diff.gkSpeedMult : 1.0;
+          spd *= (pl.side === 'away' ? diff.gkSpeedMult : 1.05) * 1.15;
           pl.dirX = pl.side === 'home' ? 1 : -1;
 
           if (g.ball.owner === pl && pl.aiPassCooldown <= 0) {
             performPass(pl, pl.side === 'home' ? 1 : -1, (Math.random() - 0.5) * 0.8, 'short');
           } else if (!g.ball.owner) {
-            const headingToGoal = pl.side === 'home' ? g.ball.vx < -175 : g.ball.vx > 175;
-            if (
-              headingToGoal &&
-              Math.abs(g.ball.x - pl.x) < 98 &&
-              Math.abs(g.ball.y - pl.y) > 11 &&
-              Math.abs(g.ball.y) < PITCH.goalHalfW + 16
-            ) {
-              pl.action = 'dive';
-              pl.actionTimer = 0.34;
-              pl.diveDir = g.ball.y > pl.y ? 1 : -1;
+            const headingToGoal = pl.side === 'home' ? g.ball.vx < -95 : g.ball.vx > 95;
+            const distToLine = Math.abs(gkX - g.ball.x);
+            if (headingToGoal && distToLine < 310) {
+              const eta = distToLine / Math.max(95, Math.abs(g.ball.vx));
+              const predY = g.ball.y + g.ball.vy * eta + 0.5 * g.ball.curve * eta * eta;
+              if (
+                eta < 0.75 &&
+                Math.abs(predY - pl.y) > 7 &&
+                Math.abs(predY) < PITCH.goalHalfW + 26
+              ) {
+                pl.action = 'dive';
+                pl.actionTimer = 0.46;
+                pl.diveDir = predY > pl.y ? 1 : -1;
+              }
             }
           }
         } else {
@@ -2310,6 +2403,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           }
         }
       } else {
+        const prevBx = b.x;
+        const prevBy = b.y;
         if (Math.abs(b.curve) > 1) {
           b.vy += b.curve * dt;
           b.curve *= Math.pow(0.55, dt);
@@ -2368,12 +2463,15 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           }
         }
 
-        if (b.pickupCooldown <= 0 && b.z < 24) {
+        if (b.pickupCooldown <= 0 && b.z <= PITCH.goalHeight + 4) {
           for (let i = 0; i < g.players.length; i++) {
             const pl = g.players[i];
             if (pl.ejected || pl.stunTimer > 0) continue;
-            const r = pl.slot === 'GOL' ? (pl.action === 'dive' ? 21 : 15) : 13;
-            if (Math.hypot(pl.x - b.x, pl.y - b.y) < r) {
+            const isGk = pl.slot === 'GOL';
+            if (!isGk && b.z >= 24) continue;
+            const r = isGk ? (pl.action === 'dive' ? 27 : 18) : 13;
+            const hitDist = distToSeg(pl.x, pl.y, prevBx, prevBy, b.x, b.y);
+            if (hitDist < r) {
               if (pl.offsideFlagged && b.lastTouchTeam === pl.side) {
                 pl.offsideFlagged = false;
                 for (const x of g.players) x.offsideFlagged = false;
@@ -2391,7 +2489,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
                 g.training.attempts++;
                 g.training.streak = 0;
                 if (trainingModeRef.current === 'penalties') g.training.penHistory.push('miss');
-                g.bannerText = pl.slot === 'GOL' ? 'GRANDE DEFESA!' : 'NA BARREIRA!';
+                g.bannerText = isGk ? 'GRANDE DEFESA!' : 'NA BARREIRA!';
                 g.bannerSub = 'Preparando próxima tentativa...';
                 g.bannerTimer = 1.0;
                 g.training.waitingReset = true;
@@ -2404,24 +2502,30 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
                 break;
               }
 
-              const saveChance = pl.side === 'away' ? 0.25 + diff.gkSaveBonus * 0.5 : 0.45;
-              if (pl.slot === 'GOL' && speed > 350 && Math.random() < saveChance) {
-                b.vx = (pl.side === 'home' ? 1 : -1) * 165;
-                b.vy = (Math.random() - 0.5) * 140;
-                b.vz = 45;
-                b.pickupCooldown = 0.2;
-                AudioFX.playKick(0.45);
-                spawnDust(b.x, b.y, 5, '#ffffff');
-                announce(`DEFENDEU ${pl.data.name.toUpperCase()}! Grande defesa!`, true);
+              const ovrSaveAdj = (pl.data.ovr - 75) * 0.008;
+              const saveChance = Math.max(
+                0.35,
+                Math.min(0.95, (pl.side === 'away' ? 0.52 + diff.gkSaveBonus : 0.65) + ovrSaveAdj)
+              );
+              if (isGk && speed > 210 && Math.random() < saveChance) {
+                b.x = pl.side === 'home' ? -PITCH.halfW + 24 : PITCH.halfW - 24;
+                b.vx = (pl.side === 'home' ? 1 : -1) * (170 + Math.random() * 55);
+                b.vy = (pl.y >= 0 ? 1 : -1) * (95 + Math.random() * 75);
+                b.vz = 42;
+                b.curve = 0;
+                b.pickupCooldown = 0.26;
+                AudioFX.playKick(0.48);
+                spawnDust(b.x, b.y, 7, '#ffffff');
+                announce(`ESPALMA ${pl.data.name.toUpperCase()}! DEFESAÇA ESPETACULAR!`, true);
               } else {
                 b.prevTouchPlayer = b.lastTouchPlayer;
                 b.owner = pl;
                 b.lastTouchTeam = pl.side;
                 b.lastTouchPlayer = pl;
                 b.pickupCooldown = 0.14;
-                if (pl.slot === 'GOL') pl.aiPassCooldown = 0.45;
-                if (pl.side === 'home' && pl.slot !== 'GOL' && lockedIdx === undefined) g.activeHome = pl;
-                if (pl.side === 'away' && pl.slot !== 'GOL' && hasHumanAway) g.activeAway = pl;
+                if (isGk) pl.aiPassCooldown = 0.45;
+                if (pl.side === 'home' && !isGk && lockedIdx === undefined) g.activeHome = pl;
+                if (pl.side === 'away' && !isGk && hasHumanAway) g.activeAway = pl;
 
                 if (pl === g.activeHome && g.p1Buffer) {
                   const buf = g.p1Buffer;
@@ -3197,6 +3301,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         const action = snapP ? snapP.action : pl.action;
         const diveDir = snapP ? snapP.diveDir : pl.diveDir;
 
+        const celebrateVariant = snapP?.celebrateVariant ?? pl.celebrateVariant ?? g.celebrateVariant;
+
         drawables.push({
           y: wy,
           fn: () => {
@@ -3249,6 +3355,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               animTime,
               action,
               diveDir,
+              celebrateVariant,
               shadow: true
             });
 
@@ -3481,7 +3588,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               action: p.action,
               diveDir: p.diveDir,
               ejected: p.ejected,
-              stamina: p.stamina
+              stamina: p.stamina,
+              celebrateVariant: p.celebrateVariant
             }))
           });
         }

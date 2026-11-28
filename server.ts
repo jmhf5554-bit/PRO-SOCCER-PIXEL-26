@@ -23,12 +23,19 @@ const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.use(express.json({ limit: '256kb' }));
 
+const DISCONNECT_GRACE_MS = 25_000;
+const SOCKET_STALE_MS = 45_000;
+const ROOM_IDLE_TTL_MS = 25 * 60_000;
+const SUPERVISOR_TICK_MS = 5_000;
+
 interface RoomParticipant {
   ws: WebSocket;
   player: PublicPlayer;
   teamId: string;
   useAway: boolean;
   ready: boolean;
+  lastSeen: number;
+  disconnectedAt: number | null;
 }
 
 interface OnlineRoom {
@@ -41,11 +48,22 @@ interface OnlineRoom {
   guest: RoomParticipant | null;
   matchRecorded: boolean;
   createdAt: number;
+  lastActivityAt: number;
+}
+
+interface QueueEntry {
+  ws: WebSocket;
+  player: PublicPlayer;
+  teamId: string;
+  useAway: boolean;
+  queuedAt: number;
 }
 
 const rooms = new Map<string, OnlineRoom>();
 const clientRoom = new Map<WebSocket, string>();
 const clientPlayer = new Map<WebSocket, PublicPlayer>();
+const socketLastSeen = new Map<WebSocket, number>();
+const matchmakingQueue: QueueEntry[] = [];
 
 function serializeRoom(room: OnlineRoom) {
   return {
@@ -60,7 +78,8 @@ function serializeRoom(room: OnlineRoom) {
       elo: room.host.player.elo,
       teamId: room.host.teamId,
       useAway: room.host.useAway,
-      ready: room.host.ready
+      ready: room.host.ready,
+      reconnecting: room.host.disconnectedAt !== null
     },
     guest: room.guest
       ? {
@@ -69,7 +88,8 @@ function serializeRoom(room: OnlineRoom) {
           elo: room.guest.player.elo,
           teamId: room.guest.teamId,
           useAway: room.guest.useAway,
-          ready: room.guest.ready
+          ready: room.guest.ready,
+          reconnecting: room.guest.disconnectedAt !== null
         }
       : null
   };
@@ -77,12 +97,24 @@ function serializeRoom(room: OnlineRoom) {
 
 function getOpenRoomsList() {
   return Array.from(rooms.values())
-    .filter((r) => r.status === 'waiting')
+    .filter((r) => r.status === 'waiting' && r.host.disconnectedAt === null)
     .map(serializeRoom);
 }
 
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, openRooms: getOpenRoomsList().length });
+  res.json({ ok: true, openRooms: getOpenRoomsList().length, supervisorActive: true });
+});
+
+app.get('/api/online/status', (_req: Request, res: Response) => {
+  const allRooms = Array.from(rooms.values());
+  res.json({
+    ok: true,
+    connectedPlayers: clientPlayer.size,
+    openRooms: getOpenRoomsList().length,
+    activeMatches: allRooms.filter((r) => r.status === 'playing').length,
+    queueLength: matchmakingQueue.length,
+    supervisorActive: true
+  });
 });
 
 app.post('/api/online/session', requireAuth, async (req: AuthRequest, res: Response) => {
@@ -198,6 +230,44 @@ function generateRoomCode(): string {
   return `B${Date.now().toString(36).slice(-3).toUpperCase()}`;
 }
 
+function removeFromQueue(ws: WebSocket, playerId?: number) {
+  for (let i = matchmakingQueue.length - 1; i >= 0; i--) {
+    if (matchmakingQueue[i].ws === ws || (playerId !== undefined && matchmakingQueue[i].player.id === playerId)) {
+      matchmakingQueue.splice(i, 1);
+    }
+  }
+}
+
+function evictParticipantFromRoom(room: OnlineRoom, isHost: boolean, reasonNotice?: string) {
+  if (isHost) {
+    if (room.guest) {
+      if (room.guest.disconnectedAt === null) {
+        sendJson(room.guest.ws, {
+          type: 'room_closed',
+          reason: reasonNotice || 'O anfitrião saiu da sala.'
+        });
+      }
+      clientRoom.delete(room.guest.ws);
+    }
+    clientRoom.delete(room.host.ws);
+    rooms.delete(room.code);
+    broadcastOpenRoomsToLobby();
+  } else if (room.guest) {
+    clientRoom.delete(room.guest.ws);
+    room.guest = null;
+    room.status = 'waiting';
+    room.lastActivityAt = Date.now();
+    if (room.host.disconnectedAt === null) {
+      sendJson(room.host.ws, {
+        type: 'room_updated',
+        room: serializeRoom(room),
+        notice: reasonNotice || 'O visitante saiu da sala.'
+      });
+    }
+    broadcastOpenRoomsToLobby();
+  }
+}
+
 function removeFromRoom(ws: WebSocket) {
   const code = clientRoom.get(ws);
   if (!code) return;
@@ -206,22 +276,180 @@ function removeFromRoom(ws: WebSocket) {
   if (!room) return;
 
   if (room.host.ws === ws) {
-    if (room.guest) {
-      sendJson(room.guest.ws, { type: 'room_closed', reason: 'O anfitrião saiu da sala.' });
-      clientRoom.delete(room.guest.ws);
-    }
-    rooms.delete(code);
-    broadcastOpenRoomsToLobby();
+    evictParticipantFromRoom(room, true, 'O anfitrião saiu da sala.');
   } else if (room.guest && room.guest.ws === ws) {
-    room.guest = null;
-    room.status = 'waiting';
-    sendJson(room.host.ws, { type: 'room_updated', room: serializeRoom(room), notice: 'O visitante saiu da sala.' });
-    broadcastOpenRoomsToLobby();
+    evictParticipantFromRoom(room, false, 'O visitante saiu da sala.');
   }
 }
 
+function markParticipantDisconnected(ws: WebSocket) {
+  const code = clientRoom.get(ws);
+  if (!code) return;
+  clientRoom.delete(ws);
+  const room = rooms.get(code);
+  if (!room) return;
+
+  const now = Date.now();
+  if (room.host.ws === ws) {
+    room.host.disconnectedAt = now;
+    if (room.guest && room.guest.disconnectedAt === null) {
+      sendJson(room.guest.ws, {
+        type: 'room_updated',
+        room: serializeRoom(room),
+        notice: `${room.host.player.nickname} perdeu conexão. Aguardando reconexão (25s)...`
+      });
+    } else if (!room.guest) {
+      // No peer waiting; keep brief grace in case host refreshes
+      room.lastActivityAt = now;
+    }
+  } else if (room.guest && room.guest.ws === ws) {
+    room.guest.disconnectedAt = now;
+    if (room.host.disconnectedAt === null) {
+      sendJson(room.host.ws, {
+        type: 'room_updated',
+        room: serializeRoom(room),
+        notice: `${room.guest.player.nickname} perdeu conexão. Aguardando reconexão (25s)...`
+      });
+    }
+  }
+}
+
+function joinWaitingRoomAsGuest(
+  ws: WebSocket,
+  room: OnlineRoom,
+  player: PublicPlayer,
+  teamId: string,
+  useAway: boolean
+) {
+  removeFromRoom(ws);
+  removeFromQueue(ws, player.id);
+  const now = Date.now();
+  room.guest = {
+    ws,
+    player,
+    teamId,
+    useAway,
+    ready: false,
+    lastSeen: now,
+    disconnectedAt: null
+  };
+  room.lastActivityAt = now;
+  clientRoom.set(ws, room.code);
+  sendJson(ws, { type: 'room_joined', role: 'guest', room: serializeRoom(room) });
+  sendJson(room.host.ws, {
+    type: 'room_updated',
+    room: serializeRoom(room),
+    notice: `${player.nickname} entrou na sala!`
+  });
+  broadcastOpenRoomsToLobby();
+}
+
+// ==================== ONLINE SUPERVISOR LOOP ====================
+setInterval(() => {
+  const now = Date.now();
+  let roomsChanged = false;
+
+  // 1. Clean up stale/unresponsive WebSockets
+  for (const ws of wss.clients) {
+    const seen = socketLastSeen.get(ws) ?? now;
+    if (now - seen > SOCKET_STALE_MS) {
+      ws.terminate();
+      continue;
+    }
+    if (ws.readyState === WebSocket.OPEN) {
+      sendJson(ws, { type: 'supervisor_heartbeat', ts: now });
+    }
+  }
+
+  // 2. Evict expired disconnect grace windows and idle rooms
+  for (const room of Array.from(rooms.values())) {
+    if (room.host.disconnectedAt !== null && now - room.host.disconnectedAt > DISCONNECT_GRACE_MS) {
+      evictParticipantFromRoom(room, true, 'O anfitrião desconectou da sala.');
+      roomsChanged = true;
+      continue;
+    }
+    if (room.guest && room.guest.disconnectedAt !== null && now - room.guest.disconnectedAt > DISCONNECT_GRACE_MS) {
+      evictParticipantFromRoom(room, false, 'O visitante desconectou por tempo limite.');
+      roomsChanged = true;
+      continue;
+    }
+    if (room.status === 'waiting' && now - room.lastActivityAt > ROOM_IDLE_TTL_MS) {
+      evictParticipantFromRoom(room, true, 'Sala encerrada por inatividade.');
+      roomsChanged = true;
+    }
+  }
+
+  // 3. Clean disconnected sockets from matchmaking queue & pair queued players
+  for (let i = matchmakingQueue.length - 1; i >= 0; i--) {
+    if (matchmakingQueue[i].ws.readyState !== WebSocket.OPEN) {
+      matchmakingQueue.splice(i, 1);
+    }
+  }
+  while (matchmakingQueue.length >= 2) {
+    const p1 = matchmakingQueue.shift()!;
+    const p2Idx = matchmakingQueue.findIndex((entry) => entry.player.id !== p1.player.id);
+    if (p2Idx === -1) {
+      matchmakingQueue.unshift(p1);
+      break;
+    }
+    const [p2] = matchmakingQueue.splice(p2Idx, 1);
+    const code = generateRoomCode();
+    const room: OnlineRoom = {
+      code,
+      status: 'waiting',
+      weather: 'night',
+      durationSec: 180,
+      difficulty: 'amador',
+      host: {
+        ws: p1.ws,
+        player: p1.player,
+        teamId: p1.teamId,
+        useAway: p1.useAway,
+        ready: true,
+        lastSeen: now,
+        disconnectedAt: null
+      },
+      guest: {
+        ws: p2.ws,
+        player: p2.player,
+        teamId: p2.teamId,
+        useAway: p2.useAway,
+        ready: true,
+        lastSeen: now,
+        disconnectedAt: null
+      },
+      matchRecorded: false,
+      createdAt: now,
+      lastActivityAt: now
+    };
+    rooms.set(code, room);
+    clientRoom.set(p1.ws, code);
+    clientRoom.set(p2.ws, code);
+    sendJson(p1.ws, {
+      type: 'room_joined',
+      role: 'host',
+      room: serializeRoom(room),
+      notice: `Supervisor encontrou adversário: ${p2.player.nickname}!`
+    });
+    sendJson(p2.ws, {
+      type: 'room_joined',
+      role: 'guest',
+      room: serializeRoom(room),
+      notice: `Supervisor conectou você com ${p1.player.nickname}!`
+    });
+    roomsChanged = true;
+  }
+
+  if (roomsChanged) {
+    broadcastOpenRoomsToLobby();
+  }
+}, SUPERVISOR_TICK_MS);
+
 wss.on('connection', (ws: WebSocket) => {
+  socketLastSeen.set(ws, Date.now());
+
   ws.on('message', async (raw) => {
+    socketLastSeen.set(ws, Date.now());
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw.toString()) as Record<string, unknown>;
@@ -231,7 +459,7 @@ wss.on('connection', (ws: WebSocket) => {
 
     const type = typeof msg.type === 'string' ? msg.type : '';
     if (type === 'ping') {
-      sendJson(ws, { type: 'pong' });
+      sendJson(ws, { type: 'pong', ts: Date.now() });
       return;
     }
 
@@ -247,7 +475,7 @@ wss.on('connection', (ws: WebSocket) => {
           (await getPlayerByUid(decoded.uid)) ||
           (await getOrCreatePlayerByUid(decoded.uid, decoded.email || '', typeof decoded.name === 'string' ? decoded.name : undefined));
         clientPlayer.set(ws, player);
-        sendJson(ws, { type: 'authed', player, rooms: getOpenRoomsList() });
+        sendJson(ws, { type: 'authed', player, rooms: getOpenRoomsList(), supervisorActive: true });
       } catch {
         sendJson(ws, { type: 'error', error: 'Sessão expirada. Faça login novamente.' });
       }
@@ -265,11 +493,157 @@ wss.on('connection', (ws: WebSocket) => {
       return;
     }
 
-    if (type === 'create_room') {
+    if (type === 'rejoin_room') {
+      const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
+      const room = rooms.get(code);
+      if (!room) {
+        sendJson(ws, { type: 'room_closed', reason: 'A sala anterior foi encerrada.' });
+        return;
+      }
+      const now = Date.now();
+      if (room.host.player.id === player.id) {
+        room.host.ws = ws;
+        room.host.lastSeen = now;
+        room.host.disconnectedAt = null;
+        room.lastActivityAt = now;
+        clientRoom.set(ws, room.code);
+        sendJson(ws, {
+          type: 'room_joined',
+          role: 'host',
+          room: serializeRoom(room),
+          notice: 'Reconectado à sala como anfitrião!'
+        });
+        if (room.guest && room.guest.disconnectedAt === null) {
+          sendJson(room.guest.ws, {
+            type: 'room_updated',
+            room: serializeRoom(room),
+            notice: `${player.nickname} reconectou à sala!`
+          });
+        }
+        broadcastOpenRoomsToLobby();
+      } else if (room.guest && room.guest.player.id === player.id) {
+        room.guest.ws = ws;
+        room.guest.lastSeen = now;
+        room.guest.disconnectedAt = null;
+        room.lastActivityAt = now;
+        clientRoom.set(ws, room.code);
+        sendJson(ws, {
+          type: 'room_joined',
+          role: 'guest',
+          room: serializeRoom(room),
+          notice: 'Reconectado à sala como visitante!'
+        });
+        if (room.host.disconnectedAt === null) {
+          sendJson(room.host.ws, {
+            type: 'room_updated',
+            room: serializeRoom(room),
+            notice: `${player.nickname} reconectou à sala!`
+          });
+        }
+      } else {
+        sendJson(ws, { type: 'error', error: 'Você não faz mais parte desta sala.' });
+      }
+      return;
+    }
+
+    if (type === 'quick_match') {
       removeFromRoom(ws);
+      removeFromQueue(ws, player.id);
       const latestPlayer = (await getPlayerByUid(player.uid).catch(() => null)) || player;
       clientPlayer.set(ws, latestPlayer);
 
+      const teamId = typeof msg.teamId === 'string' ? msg.teamId.slice(0, 40) : 'flamengo';
+      const useAway = Boolean(msg.useAway);
+
+      // 1) Try pairing immediately with someone else in queue
+      const queuedIdx = matchmakingQueue.findIndex(
+        (entry) => entry.ws.readyState === WebSocket.OPEN && entry.player.id !== latestPlayer.id
+      );
+      if (queuedIdx !== -1) {
+        const [peer] = matchmakingQueue.splice(queuedIdx, 1);
+        const now = Date.now();
+        const code = generateRoomCode();
+        const room: OnlineRoom = {
+          code,
+          status: 'waiting',
+          weather: 'night',
+          durationSec: 180,
+          difficulty: 'amador',
+          host: {
+            ws: peer.ws,
+            player: peer.player,
+            teamId: peer.teamId,
+            useAway: peer.useAway,
+            ready: true,
+            lastSeen: now,
+            disconnectedAt: null
+          },
+          guest: {
+            ws,
+            player: latestPlayer,
+            teamId,
+            useAway,
+            ready: true,
+            lastSeen: now,
+            disconnectedAt: null
+          },
+          matchRecorded: false,
+          createdAt: now,
+          lastActivityAt: now
+        };
+        rooms.set(code, room);
+        clientRoom.set(peer.ws, code);
+        clientRoom.set(ws, code);
+        sendJson(peer.ws, {
+          type: 'room_joined',
+          role: 'host',
+          room: serializeRoom(room),
+          notice: `Supervisor encontrou adversário: ${latestPlayer.nickname}!`
+        });
+        sendJson(ws, {
+          type: 'room_joined',
+          role: 'guest',
+          room: serializeRoom(room),
+          notice: `Supervisor conectou você com ${peer.player.nickname}!`
+        });
+        broadcastOpenRoomsToLobby();
+        return;
+      }
+
+      // 2) Or pair into an open waiting room if available
+      const openRoom = Array.from(rooms.values()).find(
+        (r) => r.status === 'waiting' && !r.guest && r.host.disconnectedAt === null && r.host.player.id !== latestPlayer.id
+      );
+      if (openRoom) {
+        joinWaitingRoomAsGuest(ws, openRoom, latestPlayer, teamId, useAway);
+        return;
+      }
+
+      // 3) Otherwise enter queue
+      matchmakingQueue.push({
+        ws,
+        player: latestPlayer,
+        teamId,
+        useAway,
+        queuedAt: Date.now()
+      });
+      sendJson(ws, { type: 'matchmaking_waiting', position: matchmakingQueue.length });
+      return;
+    }
+
+    if (type === 'cancel_quick_match') {
+      removeFromQueue(ws, player.id);
+      sendJson(ws, { type: 'matchmaking_cancelled' });
+      return;
+    }
+
+    if (type === 'create_room') {
+      removeFromRoom(ws);
+      removeFromQueue(ws, player.id);
+      const latestPlayer = (await getPlayerByUid(player.uid).catch(() => null)) || player;
+      clientPlayer.set(ws, latestPlayer);
+
+      const now = Date.now();
       const code = generateRoomCode();
       const teamId = typeof msg.teamId === 'string' ? msg.teamId.slice(0, 40) : 'flamengo';
       const weather = msg.weather === 'sunny' || msg.weather === 'rain' ? msg.weather : 'night';
@@ -290,11 +664,14 @@ wss.on('connection', (ws: WebSocket) => {
           player: latestPlayer,
           teamId,
           useAway: Boolean(msg.useAway),
-          ready: true
+          ready: true,
+          lastSeen: now,
+          disconnectedAt: null
         },
         guest: null,
         matchRecorded: false,
-        createdAt: Date.now()
+        createdAt: now,
+        lastActivityAt: now
       };
       rooms.set(code, room);
       clientRoom.set(ws, code);
@@ -318,29 +695,21 @@ wss.on('connection', (ws: WebSocket) => {
         sendJson(ws, { type: 'error', error: 'Você já é o anfitrião desta sala.' });
         return;
       }
-      removeFromRoom(ws);
       const latestPlayer = (await getPlayerByUid(player.uid).catch(() => null)) || player;
       clientPlayer.set(ws, latestPlayer);
 
-      room.guest = {
+      joinWaitingRoomAsGuest(
         ws,
-        player: latestPlayer,
-        teamId: typeof msg.teamId === 'string' ? msg.teamId.slice(0, 40) : 'palmeiras',
-        useAway: Boolean(msg.useAway),
-        ready: false
-      };
-      clientRoom.set(ws, code);
-      sendJson(ws, { type: 'room_joined', role: 'guest', room: serializeRoom(room) });
-      sendJson(room.host.ws, {
-        type: 'room_updated',
-        room: serializeRoom(room),
-        notice: `${latestPlayer.nickname} entrou na sala!`
-      });
-      broadcastOpenRoomsToLobby();
+        room,
+        latestPlayer,
+        typeof msg.teamId === 'string' ? msg.teamId.slice(0, 40) : 'palmeiras',
+        Boolean(msg.useAway)
+      );
       return;
     }
 
     if (type === 'leave_room') {
+      removeFromQueue(ws, player.id);
       removeFromRoom(ws);
       sendJson(ws, { type: 'room_left', rooms: getOpenRoomsList() });
       return;
@@ -354,6 +723,8 @@ wss.on('connection', (ws: WebSocket) => {
     const isHost = room.host.ws === ws;
     const participant = isHost ? room.host : room.guest?.ws === ws ? room.guest : null;
     if (!participant) return;
+    participant.lastSeen = Date.now();
+    room.lastActivityAt = Date.now();
 
     if (type === 'update_setup') {
       if (typeof msg.teamId === 'string' && msg.teamId.trim()) participant.teamId = msg.teamId.trim().slice(0, 40);
@@ -453,8 +824,11 @@ wss.on('connection', (ws: WebSocket) => {
   });
 
   ws.on('close', () => {
-    removeFromRoom(ws);
+    const player = clientPlayer.get(ws);
+    removeFromQueue(ws, player?.id);
+    markParticipantDisconnected(ws);
     clientPlayer.delete(ws);
+    socketLastSeen.delete(ws);
   });
 });
 

@@ -88,12 +88,62 @@ const MARKET_STARS: MarketCandidate[] = [
   { id: 'mkt_jk', name: 'John Kennedy', originClub: 'Fluminense', role: 'ATA', ovr: 81, price: 290, wageDemand: 155, skin: 'brown', hair: 'dreads', hairColor: '#181412', boots: '#ef4444' },
   { id: 'mkt_almada', name: 'Thiago Almada', originClub: 'Lyon', role: 'MEI', ovr: 85, price: 520, wageDemand: 290, skin: 'olive', hair: 'short_fade', hairColor: '#211915', boots: '#ec4899' },
   { id: 'mkt_nino', name: 'Nino', originClub: 'Zenit', role: 'ZAG', ovr: 84, price: 440, wageDemand: 230, skin: 'fair', hair: 'short_parted', hairColor: '#3a271c', boots: '#38bdf8' },
-  { id: 'mkt_andreas', name: 'Andreas Pereira', originClub: 'Fulham', role: 'MEI', ovr: 84, price: 460, wageDemand: 260, skin: 'fair', hair: 'short_parted', hairColor: '#4c3425', boots: '#f97316' }
+  { id: 'mkt_andreas', name: 'Andreas Pereira', originClub: 'Fulham', role: 'MEI', ovr: 84, price: 460, wageDemand: 260, skin: 'fair', hair: 'short_parted', hairColor: '#4c3425', boots: '#f97316' },
+  { id: 'mkt_luke_promessa', name: 'Caio Paulista', originClub: 'Série C Livre', role: 'ATA', ovr: 62, price: 11, wageDemand: 18, skin: 'brown', hair: 'short_fade', hairColor: '#181412', boots: '#22c55e' },
+  { id: 'mkt_varzea_1', name: 'Renan Moura', originClub: 'Várzea Paulista', role: 'MEI', ovr: 55, price: 5, wageDemand: 9, skin: 'olive', hair: 'short_parted', hairColor: '#211915', boots: '#38bdf8' },
+  { id: 'mkt_varzea_2', name: 'Lucas Feitosa', originClub: 'Nordeste FC', role: 'ZAG', ovr: 52, price: 3, wageDemand: 7, skin: 'tan', hair: 'bald', hairColor: '#181412', boots: '#facc15' }
 ];
 
+function getClubTierScale(club: TeamSpec): number {
+  const lid = club.leagueId;
+  if (['premier', 'laliga', 'seriea', 'bundesliga', 'ligue1', 'brasileirao'].includes(lid)) return 1.0;
+  if (['championship', 'primeira', 'eredivisie', 'proleague', 'superlig', 'argentina'].includes(lid)) return 0.45;
+  if (['br_b', 'colombia', 'chile', 'uruguay', 'scotland', 'greece', 'switzerland', 'austria'].includes(lid)) return 0.18;
+  if (['br_c', 'ecuador', 'peru', 'paraguay'].includes(lid)) return 0.065;
+  if (['br_d', 'bolivia', 'venezuela'].includes(lid)) return 0.025;
+  return 0.25;
+}
+
+function calcClubInitialBudget(club: TeamSpec): number {
+  const tier = getClubTierScale(club);
+  const ovrFactor = Math.max(0.35, (club.ovr - 38) / 48);
+  return Math.max(6, Math.round(920 * tier * ovrFactor));
+}
+
+function calcClubEconomy(club: TeamSpec) {
+  const tier = getClubTierScale(club);
+  const ovrFactor = Math.max(0.4, (club.ovr - 38) / 48);
+  const scale = Math.max(0.025, Math.min(1.2, tier * (0.6 + ovrFactor * 0.6)));
+  return {
+    winPrize: Math.max(2, Math.round(280 * scale)),
+    drawPrize: Math.max(1, Math.round(135 * scale)),
+    lossPrize: Math.max(1, Math.round(70 * scale)),
+    medicalCost: Math.max(2, Math.round(45 * scale)),
+    trainCost: Math.max(4, Math.round(150 * scale)),
+    seasonTopBonus: Math.max(6, Math.round(300 * scale)),
+    seasonBaseBonus: Math.max(3, Math.round(120 * scale)),
+    minBudget: Math.max(3, Math.round(50 * scale)),
+    upgradeValAdd: Math.max(2, Math.round(35 * scale))
+  };
+}
+
+function calcPlayerPrice(ovr: number): number {
+  if (ovr >= 78) return Math.round(165 + (ovr - 78) * 42);
+  if (ovr >= 68) return Math.round(35 + (ovr - 68) * 13);
+  if (ovr >= 58) return Math.round(9 + (ovr - 58) * 2.6);
+  return Math.max(2, Math.round(2 + Math.max(0, ovr - 40) * 0.38));
+}
+
+function calcPlayerSalary(ovr: number): number {
+  if (ovr >= 78) return Math.round(95 + (ovr - 78) * 22);
+  if (ovr >= 68) return Math.round(28 + (ovr - 68) * 6.7);
+  if (ovr >= 58) return Math.round(11 + (ovr - 58) * 1.7);
+  return Math.max(4, Math.round(4 + Math.max(0, ovr - 40) * 0.38));
+}
+
 function toCareerPlayer(p: PlayerSpec, startFatigue = 8): CareerPlayer {
-  const val = Math.max(85, Math.round((p.ovr - 65) * 24));
-  const sal = Math.max(60, Math.round((p.ovr - 68) * 14));
+  const val = calcPlayerPrice(p.ovr);
+  const sal = calcPlayerSalary(p.ovr);
   return {
     ...p,
     pace: p.pace || p.ovr,
@@ -216,7 +266,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       difficulty: setupDiff,
       round: 0,
       season: 1,
-      budget: 820,
+      budget: calcClubInitialBudget(club),
       morale: 84,
       tactic: 'equilibrado',
       formation: '4-3-3',
@@ -240,6 +290,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
 
   const startPlayerCareer = () => {
     const club = setupLeagueClubs.find((t) => t.id === setupClubId) || setupLeagueClubs[0];
+    const startOvr = Math.max(54, Math.min(76, club.ovr + 4));
     const custom: PlayerSpec = {
       num: pNum,
       name: pName.trim() || 'Craque',
@@ -248,11 +299,11 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       hair: pHair,
       hairColor: pHairCol,
       boots: pBoots,
-      ovr: 75,
-      pace: 76,
-      shooting: 75,
-      passing: 74,
-      dribbling: 76
+      ovr: startOvr,
+      pace: startOvr + 1,
+      shooting: startOvr,
+      passing: startOvr - 1,
+      dribbling: startOvr + 1
     };
     const save: PlayerSave = {
       leagueId: setupLeagueId,
@@ -263,7 +314,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       xp: 150,
       goals: 0,
       assists: 0,
-      salary: 95,
+      salary: calcPlayerSalary(startOvr),
       ratings: [],
       tactic: 'equilibrado',
       custom,
@@ -440,61 +491,40 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Shared Club & Difficulty Setup */}
+          {/* Shared FIFA-Style Crest & Difficulty Setup */}
           <div className="bg-slate-900/70 border border-white/10 rounded-xl p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">1. Liga, Clube Inicial &amp; Dificuldade</div>
-              <button
-                type="button"
-                onClick={() => setCrestPickerOpen(true)}
-                className="min-h-[34px] px-3 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[11px] font-extrabold text-amber-300 cursor-pointer"
-              >
-                Menu com Escudos
-              </button>
+              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">1. Clube Inicial (Escudos FIFA) &amp; Dificuldade</div>
+              <span className="text-[11px] font-mono text-emerald-300 font-bold">
+                Caixa Inicial: R$ {calcClubInitialBudget(previewClub)}M
+              </span>
             </div>
 
-            <div className="bg-slate-950/80 border border-white/10 rounded-xl p-3 flex items-center gap-3">
-              <ClubCrest team={previewClub} className="w-12 h-12 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-black text-white truncate">{previewClub.name}</div>
-                <div className="text-[11px] text-slate-400 font-mono">
-                  {previewClub.abbr} · OVR {previewClub.ovr} · {clubLeagues.find((l) => l.id === setupLeagueId)?.name}
+            <button
+              type="button"
+              onClick={() => setCrestPickerOpen(true)}
+              className="w-full p-4 rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950/35 border-2 border-emerald-400/40 hover:border-amber-400 flex items-center gap-4 text-left cursor-pointer transition group shadow-lg"
+            >
+              <ClubCrest team={previewClub} className="w-16 h-16 shrink-0 drop-shadow-xl group-hover:scale-105 transition-transform" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-black px-1.5 py-0.5 rounded bg-amber-400 text-slate-950">
+                    OVR {previewClub.ovr}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-300">{previewClub.abbr}</span>
+                </div>
+                <div className="font-display text-lg font-black text-white truncate">{previewClub.name}</div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  {clubLeagues.find((l) => l.id === setupLeagueId)?.name}
+                </div>
+                <div className="text-[10px] text-cyan-300/85 truncate">
+                  Destaques: {previewClub.players.slice(2, 5).map((p) => p.name).join(' · ')}
                 </div>
               </div>
-            </div>
-
-            <select
-              value={setupLeagueId}
-              onChange={(e) => {
-                const nl = e.target.value;
-                setSetupLeagueId(nl);
-                const first = TEAMS.find((t) => t.leagueId === nl);
-                if (first) setSetupClubId(first.id);
-              }}
-              className="w-full bg-slate-950 border border-white/15 rounded-lg px-3 py-2 text-xs font-bold text-white"
-            >
-              {clubLeagues.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-            <div className="grid grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
-              {setupLeagueClubs.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setSetupClubId(c.id)}
-                  className={`min-h-[44px] px-2.5 rounded-xl border flex items-center gap-2 text-xs font-bold cursor-pointer transition ${
-                    setupClubId === c.id ? 'bg-slate-800 border-amber-400 text-white' : 'bg-slate-950 border-white/10 text-slate-300 hover:border-white/25'
-                  }`}
-                >
-                  <ClubCrest team={c} className="w-6 h-6 shrink-0" />
-                  <span className="truncate">{c.name}</span>
-                  <span className="ml-auto font-mono text-[10px] text-amber-400">{c.ovr}</span>
-                </button>
-              ))}
-            </div>
+              <span className="px-3 py-2 rounded-xl bg-amber-400/20 border border-amber-400/50 text-[11px] font-black text-amber-300 shrink-0">
+                Trocar Escudo
+              </span>
+            </button>
             <div>
               <div className="text-[11px] font-bold text-slate-400 mb-1.5">Dificuldade</div>
               <div className="grid grid-cols-2 gap-1.5">
@@ -645,6 +675,8 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     const avgFatigue = Math.round(managerSave.squad.reduce((acc, p) => acc + p.fatigue, 0) / managerSave.squad.length);
     const injuredCount = [...managerSave.squad, ...managerSave.bench].filter((p) => p.injuredRounds > 0).length;
 
+    const econ = calcClubEconomy(club);
+
     const marketPool: MarketCandidate[] = [
       ...MARKET_STARS,
       ...TEAMS.filter((t) => t.id !== club.id && t.leagueId !== 'selecoes')
@@ -657,8 +689,8 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               originClub: t.name,
               role: p.role,
               ovr: p.ovr,
-              price: Math.max(180, Math.round((p.ovr - 66) * 28)),
-              wageDemand: Math.max(85, Math.round((p.ovr - 68) * 15)),
+              price: calcPlayerPrice(p.ovr),
+              wageDemand: calcPlayerSalary(p.ovr),
               skin: p.skin,
               hair: p.hair,
               hairColor: p.hairColor,
@@ -666,14 +698,16 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               beard: p.beard
             }))
         )
-    ].filter((cand) => {
-      const alreadyOwned = [...managerSave.squad, ...managerSave.bench].some((s) => s.name === cand.name);
-      if (alreadyOwned) return false;
-      const matchesRole = marketRoleFilter === 'ALL' || cand.role === marketRoleFilter;
-      const q = marketQuery.trim().toLowerCase();
-      const matchesQ = !q || cand.name.toLowerCase().includes(q) || cand.originClub.toLowerCase().includes(q);
-      return matchesRole && matchesQ;
-    });
+    ]
+      .filter((cand) => {
+        const alreadyOwned = [...managerSave.squad, ...managerSave.bench].some((s) => s.name === cand.name);
+        if (alreadyOwned) return false;
+        const matchesRole = marketRoleFilter === 'ALL' || cand.role === marketRoleFilter;
+        const q = marketQuery.trim().toLowerCase();
+        const matchesQ = !q || cand.name.toLowerCase().includes(q) || cand.originClub.toLowerCase().includes(q);
+        return matchesRole && matchesQ;
+      })
+      .sort((a, b) => Math.abs(a.price - managerSave.budget * 0.65) - Math.abs(b.price - managerSave.budget * 0.65));
 
     const playManagerMatch = () => {
       if (!nextFx || !nextOpp) return;
@@ -693,13 +727,13 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
         (res) => {
           const won = res.homeScore > res.awayScore;
           const draw = res.homeScore === res.awayScore;
-          const prize = won ? 280 : draw ? 135 : 70;
+          const prize = won ? econ.winPrize : draw ? econ.drawPrize : econ.lossPrize;
           let newInjuryMsg = '';
 
           setManagerSave((prev) => {
             if (!prev) return prev;
             const totalWages = Math.round(
-              [...prev.squad, ...prev.bench].reduce((s, p) => s + p.salary, 0) * 0.08
+              [...prev.squad, ...prev.bench].reduce((s, p) => s + p.salary, 0) * 0.04
             );
             const nextScorers = { ...(prev.scorers || {}) };
             const { nextPts, nextSchedule } = advanceRoundTable(
@@ -733,7 +767,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             const updated: ManagerSave = {
               ...prev,
               round: Math.max(prev.round, playedRound + 1),
-              budget: Math.max(50, prev.budget + prize - totalWages),
+              budget: Math.max(econ.minBudget, prev.budget + prize - totalWages),
               morale: Math.max(40, Math.min(100, prev.morale + (won ? 7 : draw ? 1 : -5))),
               squad: nextSquad,
               bench: nextBench,
@@ -770,10 +804,10 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     };
 
     const handleMedicalRecovery = () => {
-      if (managerSave.budget < 45) return;
+      if (managerSave.budget < econ.medicalCost) return;
       setManagerSave({
         ...managerSave,
-        budget: managerSave.budget - 45,
+        budget: managerSave.budget - econ.medicalCost,
         morale: Math.min(100, managerSave.morale + 3),
         squad: managerSave.squad.map((p) => ({
           ...p,
@@ -790,7 +824,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     };
 
     const upgradePlayer = (idx: number) => {
-      if (managerSave.budget < 150) return;
+      if (managerSave.budget < econ.trainCost) return;
       const nextSquad = managerSave.squad.map((p, i) =>
         i === idx
           ? {
@@ -800,11 +834,11 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               shooting: Math.min(97, (p.shooting || p.ovr) + 2),
               passing: Math.min(97, (p.passing || p.ovr) + 2),
               fatigue: Math.min(100, p.fatigue + 6),
-              value: p.value + 35
+              value: p.value + econ.upgradeValAdd
             }
           : p
       );
-      setManagerSave({ ...managerSave, budget: managerSave.budget - 150, squad: nextSquad });
+      setManagerSave({ ...managerSave, budget: managerSave.budget - econ.trainCost, squad: nextSquad });
       setStatusNote(`${managerSave.squad[idx].name} evoluiu +2 OVR nos treinos!`);
     };
 
@@ -1015,7 +1049,9 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               <div className="bg-slate-900 border border-amber-400/50 rounded-xl p-6 text-center space-y-3">
                 <ChampionshipTrophy gold={rank === 1} label={rank === 1 ? `Campeão! ${club.name}` : `Temporada ${managerSave.season} Concluída · ${rank}º Lugar`} />
                 <p className="text-xs text-slate-300">
-                  {rank <= 3 ? 'Diretoria satisfeita! Bônus de R$ 300M creditado para a próxima temporada.' : 'A diretoria espera brigar pelo Top 3 na próxima temporada.'}
+                  {rank <= 3
+                    ? `Diretoria satisfeita! Bônus de R$ ${econ.seasonTopBonus}M creditado para a próxima temporada.`
+                    : 'A diretoria espera brigar pelo Top 3 na próxima temporada.'}
                 </p>
                 <button
                   type="button"
@@ -1024,7 +1060,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
                       ...managerSave,
                       round: 0,
                       season: managerSave.season + 1,
-                      budget: managerSave.budget + (rank <= 3 ? 300 : 120),
+                      budget: managerSave.budget + (rank <= 3 ? econ.seasonTopBonus : econ.seasonBaseBonus),
                       points: initTable(mgrLeagueClubs),
                       schedule: buildLeagueSchedule(mgrLeagueClubs),
                       scorers: {}
@@ -1053,11 +1089,11 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={managerSave.budget < 45}
+                    disabled={managerSave.budget < econ.medicalCost}
                     onClick={handleMedicalRecovery}
                     className="min-h-[42px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-white/10 text-xs font-bold text-cyan-200 cursor-pointer"
                   >
-                    Dept. Médico (R$ 45M · -Fadiga)
+                    Dept. Médico (R$ {econ.medicalCost}M · -Fadiga)
                   </button>
                   <button
                     type="button"
@@ -1190,11 +1226,11 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
                   <div className="w-full grid grid-cols-2 gap-1.5 pt-1">
                     <button
                       type="button"
-                      disabled={managerSave.budget < 150}
+                      disabled={managerSave.budget < econ.trainCost}
                       onClick={() => upgradePlayer(idx)}
                       className="min-h-[30px] rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-[10px] font-bold text-white cursor-pointer"
                     >
-                      Treinar +2
+                      Treinar +2 (R${econ.trainCost}M)
                     </button>
                     <button
                       type="button"
@@ -1282,9 +1318,9 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
                     </div>
                     <input
                       type="range"
-                      min={Math.round(negotiating.price * 0.7)}
-                      max={Math.round(negotiating.price * 1.4)}
-                      step={10}
+                      min={Math.max(1, Math.round(negotiating.price * 0.7))}
+                      max={Math.max(2, Math.round(negotiating.price * 1.4))}
+                      step={negotiating.price >= 50 ? 5 : 1}
                       value={offerFee}
                       onChange={(e) => setOfferFee(Number(e.target.value))}
                       className="w-full accent-emerald-500"

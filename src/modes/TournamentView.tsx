@@ -629,34 +629,39 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
         </div>
 
         <div>
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <div className="flex items-center gap-2.5">
-              <ClubCrest team={userTeam} className="w-7 h-7" />
+              <ClubCrest team={userTeam} className="w-8 h-8" />
               <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Escolha sua Equipe ({compTeams.length} disponíveis · {userTeam.name})
+                Sua Equipe ({userTeam.name} · OVR {userTeam.ovr})
               </div>
             </div>
             <button
               type="button"
               onClick={() => setCrestPickerOpen(true)}
-              className="min-h-[34px] px-3 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[11px] font-extrabold text-amber-300 cursor-pointer"
+              className="min-h-[38px] px-4 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-xs font-black text-amber-300 cursor-pointer"
             >
-              Menu com Escudos
+              Escolher pelo Escudo (FIFA)
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-52 overflow-y-auto pr-1">
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5 max-h-60 overflow-y-auto pr-1 py-0.5">
             {compTeams.map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setUserTeamId(t.id)}
-                className={`min-h-[44px] px-3 py-2 rounded-xl border flex items-center gap-2 text-xs font-bold cursor-pointer transition ${
-                  userTeamId === t.id ? 'bg-slate-800 border-amber-400 text-white' : 'bg-slate-900 border-white/10 text-slate-300 hover:border-white/25'
+                className={`relative min-h-[104px] p-2.5 rounded-2xl border flex flex-col items-center justify-between gap-1.5 text-center cursor-pointer transition ${
+                  userTeamId === t.id
+                    ? 'bg-gradient-to-b from-emerald-950/90 to-slate-900 border-amber-400 ring-2 ring-amber-400/40 text-white shadow-lg'
+                    : 'bg-slate-900/80 border-white/10 text-slate-300 hover:border-cyan-400/60'
                 }`}
               >
-                <ClubCrest team={t} className="w-6 h-6 shrink-0" />
-                <span className="truncate">{t.name}</span>
-                <span className="ml-auto font-mono text-amber-400">{t.ovr}</span>
+                <span className="absolute top-1.5 left-1.5 font-mono text-[9px] font-black text-amber-300">{t.ovr}</span>
+                <ClubCrest team={t} className="w-11 h-11 mt-1" />
+                <div className="w-full">
+                  <div className="text-[11px] font-extrabold truncate">{t.name}</div>
+                  <div className="text-[9px] text-cyan-300/75 truncate">{t.players[4]?.name}</div>
+                </div>
               </button>
             ))}
           </div>

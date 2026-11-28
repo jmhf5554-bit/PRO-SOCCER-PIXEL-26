@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AudioFX } from './audio/sound';
-import { ClubCrest, PlayerSpritePreview } from './components/ClubPreview';
+import { ClubCrest, KitSwatch, PlayerSpritePreview } from './components/ClubPreview';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAPrompt';
 import { TeamPickerModal } from './components/TeamPickerModal';
 import { DIFFICULTIES, LEAGUES, TEAMS, isKitClash } from './data/leagues';
@@ -136,8 +136,6 @@ export default function App() {
   const [weather, setWeather] = useState<WeatherId>('night');
   const [formation, setFormation] = useState<FormationId>('4-3-3');
   const [matchMinutes, setMatchMinutes] = useState<3 | 5 | 8>(3);
-  const [homeLeague, setHomeLeague] = useState('brasileirao');
-  const [awayLeague, setAwayLeague] = useState('brasileirao');
   const [homeTeamId, setHomeTeamId] = useState('flamengo');
   const [awayTeamId, setAwayTeamId] = useState('palmeiras');
   const [homeKitReserve, setHomeKitReserve] = useState(false);
@@ -150,11 +148,8 @@ export default function App() {
   const returnScreenRef = useRef<Screen>('QUICK');
   const matchCallbackRef = useRef<((res: MatchResult) => void) | null>(null);
 
-  const homeLeagueTeams = useMemo(() => TEAMS.filter((t) => t.leagueId === homeLeague), [homeLeague]);
-  const awayLeagueTeams = useMemo(() => TEAMS.filter((t) => t.leagueId === awayLeague), [awayLeague]);
-
-  const homeTeam = TEAMS.find((t) => t.id === homeTeamId) || homeLeagueTeams[0];
-  const awayTeam = TEAMS.find((t) => t.id === awayTeamId) || awayLeagueTeams[0];
+  const homeTeam = TEAMS.find((t) => t.id === homeTeamId) || TEAMS[0];
+  const awayTeam = TEAMS.find((t) => t.id === awayTeamId) || TEAMS[1];
   const autoClash = isKitClash(homeTeam, awayTeam) && !homeKitReserve && !awayKitReserve;
 
   const homeRatings = useMemo(() => calcTeamRatings(homeTeam), [homeTeam]);
@@ -648,66 +643,46 @@ export default function App() {
               </div>
             </div>
 
-            {/* Home & Away Team Selectors */}
+            {/* FIFA-Style Crest Cards Team Selectors */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* HOME */}
               <div className="bg-slate-900/75 border border-white/10 rounded-xl p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold uppercase text-cyan-300">Mandante (P1)</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <ClubCrest team={homeTeam} className="w-7 h-7" />
-                    <span className="text-sm font-extrabold text-white">{homeTeam.name} ({homeTeam.ovr})</span>
-                    <button
-                      type="button"
-                      onClick={() => setCrestPickerTarget('home')}
-                      className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[10px] font-extrabold text-amber-300 cursor-pointer"
-                    >
-                      Escudos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setHomeKitReserve((v) => !v)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[10px] font-bold text-slate-200 cursor-pointer"
-                    >
-                      {homeKitReserve ? 'Reserva' : 'Titular'}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHomeKitReserve((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[10px] font-bold text-slate-200 cursor-pointer"
+                  >
+                    Uniforme: {homeKitReserve ? 'Reserva' : 'Titular'}
+                  </button>
                 </div>
 
-                <select
-                  value={homeLeague}
-                  onChange={(e) => {
-                    const nl = e.target.value;
-                    setHomeLeague(nl);
-                    const first = TEAMS.find((t) => t.leagueId === nl);
-                    if (first) setHomeTeamId(first.id);
+                <button
+                  type="button"
+                  onClick={() => {
+                    AudioFX.playSelectBeep(true);
+                    setCrestPickerTarget('home');
                   }}
-                  className="w-full bg-slate-950 border border-white/15 rounded-lg px-3 py-2 text-xs font-bold text-white"
+                  className="w-full p-4 rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-cyan-950/35 border-2 border-cyan-400/40 hover:border-amber-400 flex items-center gap-4 text-left cursor-pointer transition group shadow-lg"
                 >
-                  {LEAGUES.map((l) => (
-                    <option key={l.id} value={l.id}>{l.name}</option>
-                  ))}
-                </select>
-
-                <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
-                  {homeLeagueTeams.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        AudioFX.playSelectBeep(true);
-                        setHomeTeamId(t.id);
-                      }}
-                      className={`min-h-[42px] px-2.5 rounded-lg border flex items-center gap-2 text-xs font-bold cursor-pointer ${
-                        homeTeamId === t.id ? 'bg-slate-800 border-amber-400 text-white' : 'bg-slate-950 border-white/10 text-slate-300'
-                      }`}
-                    >
-                      <ClubCrest team={t} className="w-6 h-6 shrink-0" />
-                      <span className="truncate">{t.name}</span>
-                      <span className="ml-auto font-mono text-[10px] text-amber-400">{t.ovr}</span>
-                    </button>
-                  ))}
-                </div>
+                  <ClubCrest team={homeTeam} className="w-16 h-16 shrink-0 drop-shadow-xl group-hover:scale-105 transition-transform" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-black px-1.5 py-0.5 rounded bg-amber-400 text-slate-950">
+                        OVR {homeTeam.ovr}
+                      </span>
+                      <KitSwatch team={homeTeam} useAway={homeKitReserve} className="w-4 h-4" />
+                    </div>
+                    <div className="font-display text-lg font-black text-white truncate">{homeTeam.name}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {LEAGUES.find((l) => l.id === homeTeam.leagueId)?.name}
+                    </div>
+                  </div>
+                  <span className="px-3 py-2 rounded-xl bg-amber-400/20 border border-amber-400/50 text-[11px] font-black text-amber-300 shrink-0">
+                    Trocar Escudo
+                  </span>
+                </button>
 
                 <div className="grid grid-cols-5 gap-1 pt-2 border-t border-white/10">
                   {homeTeam.players.map((pl) => (
@@ -725,60 +700,40 @@ export default function App() {
                   <span className="text-xs font-extrabold uppercase text-rose-300">
                     {quickMode === 'two_player' ? 'Visitante (P2)' : 'Adversário (CPU)'}
                   </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <ClubCrest team={awayTeam} className="w-7 h-7" />
-                    <span className="text-sm font-extrabold text-white">{awayTeam.name} ({awayTeam.ovr})</span>
-                    <button
-                      type="button"
-                      onClick={() => setCrestPickerTarget('away')}
-                      className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[10px] font-extrabold text-amber-300 cursor-pointer"
-                    >
-                      Escudos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAwayKitReserve((v) => !v)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[10px] font-bold text-slate-200 cursor-pointer"
-                    >
-                      {awayKitReserve || autoClash ? 'Reserva' : 'Titular'}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAwayKitReserve((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-white/15 text-[10px] font-bold text-slate-200 cursor-pointer"
+                  >
+                    Uniforme: {awayKitReserve || autoClash ? 'Reserva' : 'Titular'}
+                  </button>
                 </div>
 
-                <select
-                  value={awayLeague}
-                  onChange={(e) => {
-                    const nl = e.target.value;
-                    setAwayLeague(nl);
-                    const first = TEAMS.find((t) => t.leagueId === nl);
-                    if (first) setAwayTeamId(first.id);
+                <button
+                  type="button"
+                  onClick={() => {
+                    AudioFX.playSelectBeep(true);
+                    setCrestPickerTarget('away');
                   }}
-                  className="w-full bg-slate-950 border border-white/15 rounded-lg px-3 py-2 text-xs font-bold text-white"
+                  className="w-full p-4 rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-rose-950/35 border-2 border-rose-400/40 hover:border-amber-400 flex items-center gap-4 text-left cursor-pointer transition group shadow-lg"
                 >
-                  {LEAGUES.map((l) => (
-                    <option key={l.id} value={l.id}>{l.name}</option>
-                  ))}
-                </select>
-
-                <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
-                  {awayLeagueTeams.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        AudioFX.playSelectBeep(true);
-                        setAwayTeamId(t.id);
-                      }}
-                      className={`min-h-[42px] px-2.5 rounded-lg border flex items-center gap-2 text-xs font-bold cursor-pointer ${
-                        awayTeamId === t.id ? 'bg-slate-800 border-amber-400 text-white' : 'bg-slate-950 border-white/10 text-slate-300'
-                      }`}
-                    >
-                      <ClubCrest team={t} className="w-6 h-6 shrink-0" />
-                      <span className="truncate">{t.name}</span>
-                      <span className="ml-auto font-mono text-[10px] text-amber-400">{t.ovr}</span>
-                    </button>
-                  ))}
-                </div>
+                  <ClubCrest team={awayTeam} className="w-16 h-16 shrink-0 drop-shadow-xl group-hover:scale-105 transition-transform" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-black px-1.5 py-0.5 rounded bg-amber-400 text-slate-950">
+                        OVR {awayTeam.ovr}
+                      </span>
+                      <KitSwatch team={awayTeam} useAway={awayKitReserve || autoClash} className="w-4 h-4" />
+                    </div>
+                    <div className="font-display text-lg font-black text-white truncate">{awayTeam.name}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {LEAGUES.find((l) => l.id === awayTeam.leagueId)?.name}
+                    </div>
+                  </div>
+                  <span className="px-3 py-2 rounded-xl bg-amber-400/20 border border-amber-400/50 text-[11px] font-black text-amber-300 shrink-0">
+                    Trocar Escudo
+                  </span>
+                </button>
 
                 <div className="grid grid-cols-5 gap-1 pt-2 border-t border-white/10">
                   {awayTeam.players.map((pl) => (
@@ -964,13 +919,11 @@ export default function App() {
         open={crestPickerTarget !== null}
         title={crestPickerTarget === 'home' ? 'Escolher Mandante (Escudos)' : 'Escolher Adversário (Escudos)'}
         selectedTeamId={crestPickerTarget === 'home' ? homeTeam.id : awayTeam.id}
-        initialLeagueId={crestPickerTarget === 'home' ? homeLeague : awayLeague}
-        onSelect={(team, lid) => {
+        initialLeagueId={crestPickerTarget === 'home' ? homeTeam.leagueId : awayTeam.leagueId}
+        onSelect={(team) => {
           if (crestPickerTarget === 'home') {
-            setHomeLeague(lid);
             setHomeTeamId(team.id);
           } else if (crestPickerTarget === 'away') {
-            setAwayLeague(lid);
             setAwayTeamId(team.id);
           }
         }}

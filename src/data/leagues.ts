@@ -5,57 +5,57 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   iniciante: {
     id: 'iniciante',
     label: 'Iniciante',
-    desc: 'Marcação mais lenta, passes simples e chutes imprecisos',
-    aiSpeedMult: 0.72,
-    pressDist: 110,
-    passRate: 0.025,
-    shotFreq: 0.022,
-    shotAccuracy: 0.55,
-    gkSpeedMult: 0.72,
-    gkSaveBonus: 0.15,
-    tackleRate: 0.005,
-    punishFactor: 0.35
+    desc: 'Marcação ativa, chutes mais precisos e goleiro atento',
+    aiSpeedMult: 0.84,
+    pressDist: 155,
+    passRate: 0.05,
+    shotFreq: 0.042,
+    shotAccuracy: 0.68,
+    gkSpeedMult: 0.88,
+    gkSaveBonus: 0.34,
+    tackleRate: 0.014,
+    punishFactor: 0.55
   },
   amador: {
     id: 'amador',
     label: 'Amador',
-    desc: 'Marcação equilibrada, troca de passes média e reações normais',
-    aiSpeedMult: 0.86,
-    pressDist: 165,
-    passRate: 0.055,
-    shotFreq: 0.04,
-    shotAccuracy: 0.74,
-    gkSpeedMult: 0.88,
-    gkSaveBonus: 0.35,
-    tackleRate: 0.015,
-    punishFactor: 0.65
+    desc: 'Pressão constante, bons passes e goleiro ágil nos cantos',
+    aiSpeedMult: 0.96,
+    pressDist: 225,
+    passRate: 0.09,
+    shotFreq: 0.068,
+    shotAccuracy: 0.84,
+    gkSpeedMult: 1.04,
+    gkSaveBonus: 0.52,
+    tackleRate: 0.028,
+    punishFactor: 0.8
   },
   profissional: {
     id: 'profissional',
     label: 'Profissional',
-    desc: 'Pressão forte na saída, cortes no tempo certo e chutes potentes',
-    aiSpeedMult: 0.99,
-    pressDist: 235,
-    passRate: 0.095,
-    shotFreq: 0.065,
-    shotAccuracy: 0.89,
-    gkSpeedMult: 1.04,
-    gkSaveBonus: 0.55,
-    tackleRate: 0.032,
-    punishFactor: 0.88
+    desc: 'Marcação dobrada, contra-ataques rápidos e defesa difícil',
+    aiSpeedMult: 1.07,
+    pressDist: 300,
+    passRate: 0.145,
+    shotFreq: 0.098,
+    shotAccuracy: 0.94,
+    gkSpeedMult: 1.2,
+    gkSaveBonus: 0.74,
+    tackleRate: 0.05,
+    punishFactor: 0.95
   },
   lenda: {
     id: 'lenda',
     label: 'Lenda',
-    desc: 'Marcação agressiva, tabelas rápidas e goleiro com reflexos altos',
-    aiSpeedMult: 1.11,
-    pressDist: 320,
-    passRate: 0.14,
-    shotFreq: 0.095,
-    shotAccuracy: 0.98,
-    gkSpeedMult: 1.2,
-    gkSaveBonus: 0.76,
-    tackleRate: 0.055,
+    desc: 'Pressão total implacável, toques de primeira e paredão no gol',
+    aiSpeedMult: 1.18,
+    pressDist: 390,
+    passRate: 0.2,
+    shotFreq: 0.135,
+    shotAccuracy: 0.99,
+    gkSpeedMult: 1.36,
+    gkSaveBonus: 0.9,
+    tackleRate: 0.078,
     punishFactor: 1.0
   }
 };
@@ -95,8 +95,8 @@ const BASE_TEAMS: TeamSpec[] = [
   // ================= BRASILEIRÃO (8 clubes - Elencos Atualizados + Banco de Reservas) =================
   {
     id: 'flamengo', leagueId: 'brasileirao', name: 'Flamengo', abbr: 'FLA', ovr: 84,
-    crest: { pattern: 'shield_hoops', primary: '#d91e2a', secondary: '#141414', accent: '#f8fafc', stars: 1 },
-    kit: { pattern: 'hoops', c1: '#d91e2a', c2: '#141414', shorts: '#141414', socks: '#d91e2a', gk: '#eab308', gk2: '#a16207', awayC1: '#f8fafc', awayC2: '#d91e2a', awayShorts: '#f8fafc', awaySocks: '#f8fafc' },
+    crest: { pattern: 'shield_hoops', primary: '#d91e2a', secondary: '#111111', accent: '#f8fafc', stars: 1 },
+    kit: { pattern: 'hoops', c1: '#d91e2a', c2: '#111111', shorts: '#111111', socks: '#d91e2a', gk: '#eab308', gk2: '#a16207', awayC1: '#f8fafc', awayC2: '#d91e2a', awayShorts: '#f8fafc', awaySocks: '#f8fafc' },
     players: [
       { num: 1, name: 'Rossi', role: 'GOL', skin: 'fair', hair: 'short_fade', hairColor: '#2c1f19', boots: '#f97316', ovr: 82 },
       { num: 3, name: 'Léo Ortiz', role: 'ZAG', skin: 'fair', hair: 'short_parted', hairColor: '#3e2b20', boots: '#f8fafc', ovr: 83 },
@@ -615,7 +615,7 @@ export function isKitClash(a: TeamSpec, b: TeamSpec): boolean {
 
 export function getTeamBench(team: TeamSpec): TeamSpec['players'] {
   if (team.bench && team.bench.length >= 5) return team.bench;
-  const baseOvr = Math.max(70, team.ovr - 4);
+  const baseOvr = Math.max(38, team.ovr - 4);
   return [
     { num: 19, name: `${team.abbr} Atacante`, role: 'ATA', skin: 'olive', hair: 'short_fade', hairColor: '#261b16', boots: '#f97316', ovr: baseOvr + 1 },
     { num: 18, name: `${team.abbr} Ponta`, role: 'ATA', skin: 'brown', hair: 'curly_afro', hairColor: '#181412', boots: '#22c55e', ovr: baseOvr },

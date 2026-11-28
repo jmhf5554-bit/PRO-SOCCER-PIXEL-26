@@ -108,8 +108,8 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
           )}
         </div>
 
-        {/* Visual Club Crest Gallery */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 overflow-y-auto pr-1 py-1">
+        {/* Visual FIFA-Style Club Crest Gallery */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3 overflow-y-auto pr-1 py-1">
           {filteredTeams.length === 0 ? (
             <div className="col-span-full py-10 text-center text-xs text-slate-400">
               Nenhum clube encontrado para "{query}".
@@ -118,6 +118,7 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
             filteredTeams.map((t) => {
               const selected = t.id === selectedTeamId;
               const lgName = availableLeagues.find((l) => l.id === t.leagueId)?.name;
+              const topStars = t.players.slice(2, 5).map((p) => p.name).join(' · ');
               return (
                 <button
                   key={t.id}
@@ -127,25 +128,26 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
                     onSelect(t, t.leagueId);
                     onClose();
                   }}
-                  className={`relative min-h-[118px] p-3 rounded-2xl border flex flex-col items-center justify-between gap-2 text-center transition cursor-pointer ${
+                  className={`relative min-h-[146px] p-3 rounded-2xl border flex flex-col items-center justify-between gap-2 text-center transition cursor-pointer ${
                     selected
-                      ? 'bg-gradient-to-b from-emerald-950/90 to-slate-900 border-amber-400 ring-2 ring-amber-400/40 shadow-xl'
-                      : 'bg-slate-900/75 border-white/10 hover:border-cyan-400/70 hover:bg-slate-900'
+                      ? 'bg-gradient-to-b from-emerald-950/90 to-slate-900 border-amber-400 ring-2 ring-amber-400/45 shadow-xl'
+                      : 'bg-slate-900/80 border-white/10 hover:border-cyan-400/75 hover:bg-slate-900'
                   }`}
                 >
                   <div className="absolute top-2 right-2">
                     <KitSwatch team={t} className="w-5 h-5" />
                   </div>
-                  <div className="absolute top-2 left-2 font-mono text-[10px] font-black text-amber-300">
+                  <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-slate-950/90 border border-amber-400/40 font-mono text-[10px] font-black text-amber-300">
                     {t.ovr}
                   </div>
-                  <ClubCrest team={t} className="w-14 h-14 mt-1 drop-shadow-lg" />
-                  <div className="w-full">
+                  <ClubCrest team={t} className="w-16 h-16 mt-2 drop-shadow-lg" />
+                  <div className="w-full space-y-0.5">
                     <div className="text-xs font-extrabold text-white truncate">{t.name}</div>
                     <div className="text-[10px] text-slate-400 font-mono truncate">
                       {t.abbr}
                       {query.trim() && lgName ? ` · ${lgName.split('(')[0].trim()}` : ''}
                     </div>
+                    <div className="text-[9px] text-cyan-300/80 truncate">{topStars}</div>
                   </div>
                 </button>
               );
