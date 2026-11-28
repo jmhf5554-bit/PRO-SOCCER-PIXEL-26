@@ -29,7 +29,7 @@ export const PlayerSpritePreview: React.FC<{
   className?: string;
   spriteScale?: number;
   action?: 'idle' | 'celebrate';
-}> = ({ player, team, useAway = false, className = 'w-12 h-14', spriteScale = 1.75, action = 'idle' }) => {
+}> = ({ player, team, useAway = false, className = 'w-12 h-14', spriteScale = 2, action = 'idle' }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -38,7 +38,8 @@ export const PlayerSpritePreview: React.FC<{
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.imageSmoothingEnabled = false;
-    drawHDPlayerSprite(ctx, c.width / 2, c.height - 7, spriteScale, player, team, useAway, {
+    const intScale = Math.max(1, Math.round(spriteScale));
+    drawHDPlayerSprite(ctx, Math.round(c.width / 2), c.height - 6, intScale, player, team, useAway, {
       dirX: 1,
       frame: 0,
       action,
@@ -48,32 +49,37 @@ export const PlayerSpritePreview: React.FC<{
   return <canvas ref={ref} width={76} height={80} className={`pixelated shrink-0 ${className}`} />;
 };
 
-export const ChampionshipTrophy: React.FC<{ gold?: boolean; label: string }> = ({ gold = true, label }) => (
-  <div className="flex flex-col items-center gap-2.5 py-2">
-    <svg width="72" height="72" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="trophyGrad" x1="16" y1="8" x2="48" y2="52" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={gold ? '#fef08a' : '#f8fafc'} />
-          <stop offset="50%" stopColor={gold ? '#eab308' : '#cbd5e1'} />
-          <stop offset="100%" stopColor={gold ? '#a16207' : '#64748b'} />
-        </linearGradient>
-      </defs>
-      <path
-        d="M16 14 H10 C8 14 7 16 7 19 C7 25 12 30 19 31 M48 14 H54 C56 14 57 16 57 19 C57 25 52 30 45 31"
-        stroke="url(#trophyGrad)"
-        strokeWidth="3.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M17 10 H47 L44 30 C43 37 38 42 32 42 C26 42 21 37 20 30 Z"
-        fill="url(#trophyGrad)"
-        stroke={gold ? '#fef9c3' : '#f1f5f9'}
-        strokeWidth="1.5"
-      />
-      <rect x="29" y="42" width="6" height="9" rx="1" fill="url(#trophyGrad)" />
-      <rect x="20" y="51" width="24" height="5" rx="2" fill="#1e293b" stroke="url(#trophyGrad)" strokeWidth="1.5" />
-      <rect x="16" y="56" width="32" height="4" rx="2" fill="#0f172a" />
-    </svg>
-    <span className="text-xs font-extrabold text-amber-300 tracking-wide uppercase font-display">{label}</span>
-  </div>
-);
+export const ChampionshipTrophy: React.FC<{ gold?: boolean; label: string }> = ({ gold = true, label }) => {
+  const hi = gold ? '#fef08a' : '#f8fafc';
+  const mid = gold ? '#eab308' : '#cbd5e1';
+  const sh = gold ? '#a16207' : '#64748b';
+  const edge = '#0e1522';
+  return (
+    <div className="flex flex-col items-center gap-2.5 py-2">
+      <svg width="72" height="72" viewBox="0 0 24 24" shapeRendering="crispEdges" aria-hidden="true" className="pixelated">
+        <rect x="6" y="2" width="12" height="2" fill={edge} />
+        <rect x="3" y="4" width="18" height="2" fill={edge} />
+        <rect x="2" y="6" width="4" height="4" fill={edge} />
+        <rect x="18" y="6" width="4" height="4" fill={edge} />
+        <rect x="4" y="10" width="3" height="2" fill={edge} />
+        <rect x="17" y="10" width="3" height="2" fill={edge} />
+        <rect x="6" y="3" width="12" height="9" fill={mid} />
+        <rect x="7" y="4" width="3" height="7" fill={hi} />
+        <rect x="15" y="4" width="3" height="7" fill={sh} />
+        <rect x="3" y="5" width="3" height="4" fill={hi} />
+        <rect x="18" y="5" width="3" height="4" fill={sh} />
+        <rect x="4" y="6" width="2" height="2" fill="#0f172a" />
+        <rect x="18" y="6" width="2" height="2" fill="#0f172a" />
+        <rect x="8" y="12" width="8" height="3" fill={mid} />
+        <rect x="8" y="12" width="3" height="2" fill={hi} />
+        <rect x="13" y="12" width="3" height="3" fill={sh} />
+        <rect x="10" y="15" width="4" height="3" fill={mid} />
+        <rect x="10" y="15" width="2" height="3" fill={hi} />
+        <rect x="7" y="18" width="10" height="3" fill="#1e293b" />
+        <rect x="7" y="18" width="10" height="1" fill={mid} />
+        <rect x="5" y="21" width="14" height="2" fill="#0f172a" />
+      </svg>
+      <span className="font-pixel text-[11px] text-amber-300 tracking-wide uppercase">{label}</span>
+    </div>
+  );
+};

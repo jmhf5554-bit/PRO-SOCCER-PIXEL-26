@@ -176,14 +176,30 @@ const WEATHER_LABELS: Record<WeatherId, string> = {
 
 function createTurfPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
   const tile = document.createElement('canvas');
-  tile.width = 64;
-  tile.height = 64;
+  tile.width = 32;
+  tile.height = 32;
   const tctx = tile.getContext('2d');
   if (!tctx) return null;
-  for (let i = 0; i < 320; i++) {
-    const x = Math.floor(Math.random() * 64);
-    const y = Math.floor(Math.random() * 64);
-    tctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.05)' : 'rgba(5, 26, 15, 0.075)';
+  // Hand-crafted 16-bit pixel grass tufts & subtle blade clusters
+  const tufts: [number, number, string][] = [
+    [3, 4, 'rgba(255, 255, 255, 0.08)'],
+    [4, 3, 'rgba(255, 255, 255, 0.06)'],
+    [5, 4, 'rgba(5, 26, 15, 0.09)'],
+    [14, 9, 'rgba(255, 255, 255, 0.07)'],
+    [15, 8, 'rgba(5, 26, 15, 0.08)'],
+    [24, 5, 'rgba(255, 255, 255, 0.06)'],
+    [25, 6, 'rgba(5, 26, 15, 0.09)'],
+    [8, 19, 'rgba(255, 255, 255, 0.08)'],
+    [9, 18, 'rgba(5, 26, 15, 0.07)'],
+    [19, 22, 'rgba(255, 255, 255, 0.07)'],
+    [20, 21, 'rgba(255, 255, 255, 0.05)'],
+    [28, 26, 'rgba(5, 26, 15, 0.1)'],
+    [29, 25, 'rgba(255, 255, 255, 0.06)'],
+    [2, 28, 'rgba(5, 26, 15, 0.08)'],
+    [13, 29, 'rgba(255, 255, 255, 0.06)']
+  ];
+  for (const [x, y, col] of tufts) {
+    tctx.fillStyle = col;
     tctx.fillRect(x, y, 1, 1);
   }
   return ctx.createPattern(tile, 'repeat');
@@ -2567,9 +2583,9 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       ctx.fillStyle = outerBg;
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-      // Vivid Colorful Pixel Turf Stripes
-      const turfA = weather === 'night' ? '#167a4d' : weather === 'rain' ? '#168866' : '#199e63';
-      const turfB = weather === 'night' ? '#1f925d' : weather === 'rain' ? '#1ca179' : '#22b573';
+      // Vivid Colorful 16-Bit Pixel Turf Stripes with Dithered Seams
+      const turfA = weather === 'night' ? '#146c44' : weather === 'rain' ? '#147a5b' : '#188f59';
+      const turfB = weather === 'night' ? '#1b8554' : weather === 'rain' ? '#19946e' : '#20a86a';
 
       const numStripes = 16;
       const fullW = PITCH.halfW * 2 + 120;
@@ -2586,7 +2602,31 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           ],
           i % 2 === 0 ? turfA : turfB
         );
+        // Subtle 16-bit checkerboard dither stitches along stripe seam
+        if (i > 0) {
+          for (let dy = -PITCH.halfH - 40; dy < PITCH.halfH + 55; dy += 16) {
+            const dp = worldToScreen(x0, dy, 0, camOverride);
+            if (dp.x >= -2 && dp.x <= CANVAS_W + 2 && dp.y >= 110 && dp.y <= CANVAS_H) {
+              ctx.fillStyle = i % 2 === 0 ? turfB : turfA;
+              ctx.fillRect(dp.x - 1, dp.y, 1, 2);
+              ctx.fillRect(dp.x, dp.y + 4, 1, 2);
+            }
+          }
+        }
       }
+
+      // Subtle Worn Goalmouth & Kickoff Turf Pixel Texture
+      [-1, 1].forEach((sSign) => {
+        drawProjectedPoly(
+          [
+            [(PITCH.halfW - 38) * sSign, -48],
+            [PITCH.halfW * sSign, -48],
+            [PITCH.halfW * sSign, 48],
+            [(PITCH.halfW - 38) * sSign, 48]
+          ],
+          'rgba(101, 125, 58, 0.14)'
+        );
+      });
 
       // Crisp Pixel Turf Texture Grain
       if (turfPattern) {
@@ -2603,49 +2643,136 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         ctx.restore();
       }
 
-      // === TWO-TIER PIXEL STADIUM STANDS (TOP BACKGROUND) ===
+      // === 16-BIT TIERED PIXEL STADIUM STANDS & FLOODLIGHTS ===
+      // Upper Roof Canopy & Deep Stand Backplate
       drawProjectedPoly(
         [
-          [-PITCH.halfW - 180, -PITCH.halfH - 220],
-          [PITCH.halfW + 180, -PITCH.halfH - 220],
-          [PITCH.halfW + 180, -PITCH.halfH - 44],
-          [-PITCH.halfW - 180, -PITCH.halfH - 44]
+          [-PITCH.halfW - 190, -PITCH.halfH - 230],
+          [PITCH.halfW + 190, -PITCH.halfH - 230],
+          [PITCH.halfW + 190, -PITCH.halfH - 132],
+          [-PITCH.halfW - 190, -PITCH.halfH - 132]
         ],
-        weather === 'night' ? '#0f172a' : '#1e293b'
+        weather === 'night' ? '#090f1d' : '#162235'
+      );
+      // Lower Concrete Bleacher Tier
+      drawProjectedPoly(
+        [
+          [-PITCH.halfW - 190, -PITCH.halfH - 132],
+          [PITCH.halfW + 190, -PITCH.halfH - 132],
+          [PITCH.halfW + 190, -PITCH.halfH - 44],
+          [-PITCH.halfW - 190, -PITCH.halfH - 44]
+        ],
+        weather === 'night' ? '#131d2f' : '#223047'
       );
 
-      // Pixel Concourse Dividers
-      drawProjectedLine(-PITCH.halfW - 160, -PITCH.halfH - 118, 0, PITCH.halfW + 160, -PITCH.halfH - 118, 0, '#38bdf8', 2);
-      drawProjectedLine(-PITCH.halfW - 160, -PITCH.halfH - 45, 0, PITCH.halfW + 160, -PITCH.halfH - 45, 0, '#facc15', 2);
+      // Stepped Concrete Bleacher Rows (Pixel Horizontal Terrace Lines)
+      for (let tierY = -PITCH.halfH - 54; tierY >= -PITCH.halfH - 196; tierY -= 22) {
+        drawProjectedLine(
+          -PITCH.halfW - 180,
+          tierY,
+          0,
+          PITCH.halfW + 180,
+          tierY,
+          0,
+          tierY < -PITCH.halfH - 125 ? '#1e293b' : '#334155',
+          1
+        );
+      }
 
-      // Animated Jumping Pixel Spectators with Colorful Scarves & Flags
+      // Yellow Pixel Stairways Dividing Stadium Sections
+      [-360, -180, 0, 180, 360].forEach((aisleX) => {
+        drawProjectedPoly(
+          [
+            [aisleX - 7, -PITCH.halfH - 190],
+            [aisleX + 7, -PITCH.halfH - 190],
+            [aisleX + 7, -PITCH.halfH - 46],
+            [aisleX - 7, -PITCH.halfH - 46]
+          ],
+          '#334155'
+        );
+        for (let stepY = -PITCH.halfH - 52; stepY >= -PITCH.halfH - 182; stepY -= 12) {
+          drawProjectedLine(aisleX - 5, stepY, 0, aisleX + 5, stepY, 0, '#eab308', 1);
+        }
+      });
+
+      // Pixel Concourse Dividers & Club Terrace Banners
+      drawProjectedLine(-PITCH.halfW - 170, -PITCH.halfH - 124, 0, PITCH.halfW + 170, -PITCH.halfH - 124, 0, '#38bdf8', 2);
+      drawProjectedLine(-PITCH.halfW - 170, -PITCH.halfH - 45, 0, PITCH.halfW + 170, -PITCH.halfH - 45, 0, '#facc15', 2);
+      [
+        { x0: -345, x1: -200, c1: config.homeTeam.kit.c1, c2: config.homeTeam.kit.c2 },
+        { x0: -165, x1: -20, c1: config.homeTeam.kit.c2, c2: config.homeTeam.kit.c1 },
+        { x0: 20, x1: 165, c1: config.awayTeam.kit.c1, c2: config.awayTeam.kit.c2 },
+        { x0: 200, x1: 345, c1: config.awayTeam.kit.c2, c2: config.awayTeam.kit.c1 }
+      ].forEach((ban) => {
+        drawProjectedPoly(
+          [
+            [ban.x0, -PITCH.halfH - 130],
+            [ban.x1, -PITCH.halfH - 130],
+            [ban.x1, -PITCH.halfH - 120],
+            [ban.x0, -PITCH.halfH - 120]
+          ],
+          ban.c1,
+          ban.c2,
+          1
+        );
+      });
+
+      // Pixel Stadium Floodlight Towers (Corners)
+      [-430, 430].forEach((fx) => {
+        const fp = worldToScreen(fx, -PITCH.halfH - 185, 0, camOverride);
+        if (fp.x > -40 && fp.x < CANVAS_W + 40) {
+          ctx.fillStyle = '#0e1522';
+          ctx.fillRect(fp.x - 13, fp.y - 22, 26, 14);
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(fp.x - 12, fp.y - 21, 24, 12);
+          for (let row = 0; row < 2; row++) {
+            for (let col = 0; col < 4; col++) {
+              ctx.fillStyle = weather === 'night' ? '#fef9c3' : '#94a3b8';
+              ctx.fillRect(fp.x - 10 + col * 5, fp.y - 19 + row * 5, 4, 3);
+            }
+          }
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(fp.x - 2, fp.y - 8, 4, 16);
+        }
+      });
+
+      // Animated Jumping 16-Bit Pixel Spectators with Scarves & Flags
       const scarfAccents = [config.homeTeam.kit.c1, config.homeTeam.kit.c2, config.awayTeam.kit.c1, '#facc15', '#22d3ee'];
-      for (let row = 0; row < 4; row++) {
-        const sy = -PITCH.halfH - 64 - row * 24 - (row >= 2 ? 12 : 0);
-        for (let sx = -540; sx <= 540; sx += 18) {
+      for (let row = 0; row < 5; row++) {
+        const sy = -PITCH.halfH - 60 - row * 22 - (row >= 3 ? 14 : 0);
+        for (let sx = -520; sx <= 520; sx += 16) {
+          if (Math.abs(sx) < 9 || Math.abs(Math.abs(sx) - 180) < 9 || Math.abs(Math.abs(sx) - 360) < 9) continue;
           const jump = Math.max(
             0,
             Math.round(Math.sin(nowSec * (4.5 + g.crowdExcite * 9.5) + sx * 0.14 + row * 1.1) * (1 + g.crowdExcite * 4))
           );
           const sp = worldToScreen(sx, sy, jump, camOverride);
-          if (sp.x < -10 || sp.x > CANVAS_W + 10 || sp.y < -8 || sp.y > 130) continue;
-          const isHomeFan = sx < 20 || sx % 36 === 0;
-          const shirtCol = isHomeFan ? config.homeTeam.kit.c1 : config.awayTeam.kit.c1;
+          if (sp.x < -10 || sp.x > CANVAS_W + 10 || sp.y < -8 || sp.y > 132) continue;
+          const isHomeFan = sx < 10 || sx % 32 === 0;
+          const shirtCol =
+            (sx + row) % 7 === 0
+              ? '#e2e8f0'
+              : isHomeFan
+              ? config.homeTeam.kit.c1
+              : config.awayTeam.kit.c1;
           const fw = Math.max(3, Math.round(5 * sp.scale));
           const fh = Math.max(3, Math.round(4 * sp.scale));
-          ctx.fillStyle = '#111111';
+          ctx.fillStyle = '#0e1522';
           ctx.fillRect(sp.x - Math.floor(fw / 2) - 1, sp.y - fh - 1, fw + 2, fh + 2);
           ctx.fillStyle = shirtCol;
           ctx.fillRect(sp.x - Math.floor(fw / 2), sp.y - fh, fw, fh);
+          // Spectator head + hair/cap pixel
           ctx.fillStyle = (sx + row) % 3 === 0 ? '#8d552c' : '#e2b289';
           ctx.fillRect(sp.x - 1, sp.y - fh - 3, 3, 3);
+          ctx.fillStyle = (sx + row) % 5 === 0 ? '#facc15' : '#1e293b';
+          ctx.fillRect(sp.x - 1, sp.y - fh - 4, 3, 1);
           if (g.crowdExcite > 0.35 && (sx + row) % 2 === 0) {
             ctx.fillStyle = shirtCol;
             ctx.fillRect(sp.x - Math.floor(fw / 2) - 2, sp.y - fh - 3, 2, 3);
             ctx.fillRect(sp.x + Math.floor(fw / 2) + 1, sp.y - fh - 3, 2, 3);
           }
           // Colorful waving mini-flags in stands
-          if (Math.abs(sx + row * 17) % 90 < 18) {
+          if (Math.abs(sx + row * 17) % 80 < 16) {
             const wave = Math.round(Math.sin(nowSec * 6 + sx) * 1.5);
             ctx.fillStyle = '#f8fafc';
             ctx.fillRect(sp.x + 3, sp.y - fh - 8, 1, 7);
@@ -2655,29 +2782,40 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         }
       }
 
-      // Vibrant Multi-Color Pixel LED Advertising Boards
+      // Vibrant Multi-Color 16-Bit Pixel LED Advertising Boards
       const ledBgCols = ['#047857', '#1d4ed8', '#be123c', '#7e22ce', '#0f766e'];
       const ledTrimCols = ['#4ade80', '#22d3ee', '#facc15', '#ec4899', '#38bdf8'];
       for (let bx = -470; bx < 470; bx += 117) {
         const idx = Math.floor((bx + 470) / 117);
         const pL = worldToScreen(bx, -PITCH.halfH - 22, 0, camOverride);
         const pR = worldToScreen(bx + 114, -PITCH.halfH - 22, 0, camOverride);
-        const boardH = Math.max(6, Math.round(9 * pL.scale));
+        const boardH = Math.max(7, Math.round(10 * pL.scale));
         const bw = Math.max(10, pR.x - pL.x);
+        // Dark pixel bezel
+        ctx.fillStyle = '#0e1522';
+        ctx.fillRect(pL.x - 1, pL.y - boardH - 1, bw + 2, boardH + 2);
         ctx.fillStyle = ledBgCols[idx % ledBgCols.length];
         ctx.fillRect(pL.x, pL.y - boardH, bw, boardH);
         ctx.fillStyle = ledTrimCols[(idx + Math.floor(nowSec)) % ledTrimCols.length];
         ctx.fillRect(pL.x, pL.y - boardH, bw, 1);
-        ctx.fillStyle = '#111827';
+        ctx.fillStyle = '#0f172a';
         ctx.fillRect(pL.x, pL.y - 1, bw, 1);
 
-        const midX = Math.round((pL.x + pR.x) * 0.5);
+        // Mini pixel soccer ball badge on left of each board
+        if (bw > 34) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillRect(pL.x + 3, pL.y - Math.floor(boardH * 0.72), 4, 4);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(pL.x + 4, pL.y - Math.floor(boardH * 0.72) + 1, 2, 2);
+        }
+
+        const midX = Math.round((pL.x + pR.x) * 0.5 + 3);
         if (midX > -40 && midX < CANVAS_W + 40) {
           ctx.font = `700 ${Math.max(5, Math.round(5.5 * pL.scale))}px Silkscreen, monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = idx % 2 === 0 ? '#fde047' : '#ffffff';
-          ctx.fillText(LED_ADS[idx % LED_ADS.length], midX, pL.y - Math.floor(boardH * 0.45), bw - 4);
+          ctx.fillText(LED_ADS[idx % LED_ADS.length], midX, pL.y - Math.floor(boardH * 0.45), bw - 12);
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
         }
@@ -2994,6 +3132,20 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           ctx.fillRect(sh.x - 3, sh.y - 1, 6, 4);
         }
 
+        // Subtle pixel speed-trail on fast power shots
+        const ballSpd = snap ? 0 : Math.hypot(g.ball.vx, g.ball.vy);
+        if (ballSpd > 370) {
+          for (let ti = 1; ti <= 2; ti++) {
+            const tx = activeBall.x - g.ball.vx * 0.015 * ti;
+            const ty = activeBall.y - g.ball.vy * 0.015 * ti;
+            const tz = Math.max(0, activeBall.z - g.ball.vz * 0.015 * ti);
+            const tPos = worldToScreen(tx, ty, tz, camOverride);
+            const tsz = Math.max(2, Math.round((5 - ti) * tPos.scale));
+            ctx.fillStyle = ti === 1 ? 'rgba(255, 255, 255, 0.45)' : 'rgba(250, 204, 21, 0.35)';
+            ctx.fillRect(tPos.x - Math.floor(tsz / 2), Math.round(tPos.y - tsz), tsz, tsz);
+          }
+        }
+
         const pos = worldToScreen(activeBall.x, activeBall.y, activeBall.z, camOverride);
         const r = Math.max(4, Math.round(4.6 * pos.scale));
         drawSoccerBallHD(ctx, pos.x, Math.round(pos.y - r * 0.72), r, activeBall.spin);
@@ -3057,35 +3209,38 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             const isP2 = (isTwoPlayer || isOnlineHost || isOnlineGuest) && pl === g.activeAway;
             const isCarrier = snap ? snap.ball.ownerId === pl.id : g.ball.owner === pl;
 
-            // Iconic Pixel Cup Soccer 4-Arc Segmented Selector Ring
+            // 16-Bit Pixel-Stepped 4-Arc Selector Ring (no anti-aliased ellipse blur)
             if (isP1 || isP2 || isCarrier) {
-              const col = isP2 && !isP1 ? '#fb7185' : '#22d3ee';
+              const col = isP2 && !isP1 ? '#fb7185' : isCarrier && !isP1 ? '#facc15' : '#22d3ee';
               const rx = 11 * pos.scale;
               const ry = 4.6 * pos.scale;
-              ctx.save();
-              ctx.strokeStyle = col;
-              ctx.lineWidth = 2;
-              const arcs = [
-                [0.2, 1.25],
-                [1.8, 2.9],
-                [3.35, 4.4],
-                [4.95, 6.0]
+              const arcs: [number, number][] = [
+                [0.25, 1.25],
+                [1.85, 2.85],
+                [3.4, 4.4],
+                [5.0, 6.0]
               ];
               for (const [a0, a1] of arcs) {
-                ctx.beginPath();
-                ctx.ellipse(px, py + 1, rx, ry, 0, a0, a1);
-                ctx.stroke();
+                const steps = 6;
+                for (let sIdx = 0; sIdx <= steps; sIdx++) {
+                  const ang = a0 + ((a1 - a0) * sIdx) / steps;
+                  const sx = Math.round(px + Math.cos(ang) * rx);
+                  const sy = Math.round(py + 1 + Math.sin(ang) * ry);
+                  ctx.fillStyle = '#0e1522';
+                  ctx.fillRect(sx - 1, sy, 3, 2);
+                  ctx.fillStyle = col;
+                  ctx.fillRect(sx, sy, 2, 1);
+                }
               }
-              ctx.restore();
             }
 
             if (!snap && ((isP1 && g.p1Charging) || (isP2 && g.p2Charging))) {
               const pwr = isP1 ? g.p1Power : g.p2Power;
               const bw = Math.round(24 * pos.scale);
               ctx.fillStyle = '#090d16';
-              ctx.fillRect(px - Math.floor(bw / 2), py + 5, bw, 4);
+              ctx.fillRect(px - Math.floor(bw / 2), py + 6, bw, 4);
               ctx.fillStyle = pwr > 0.7 ? '#ef4444' : pwr > 0.4 ? '#facc15' : '#22c55e';
-              ctx.fillRect(px - Math.floor(bw / 2) + 1, py + 6, Math.max(2, Math.round((bw - 2) * pwr)), 2);
+              ctx.fillRect(px - Math.floor(bw / 2) + 1, py + 7, Math.max(2, Math.round((bw - 2) * pwr)), 2);
             }
 
             drawHDPlayerSprite(ctx, px, py, sc, pl.data, pl.team, pl.useAway, {
@@ -3102,7 +3257,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               const bob = Math.round(Math.sin(performance.now() * 0.009) * 1.5);
               const ay = Math.round(py - 31 * sc + bob);
               const col = isP1 ? '#22d3ee' : '#fb7185';
-              ctx.fillStyle = '#111111';
+              ctx.fillStyle = '#0e1522';
               ctx.fillRect(px - 4, ay - 5, 8, 2);
               ctx.fillRect(px - 3, ay - 3, 6, 2);
               ctx.fillRect(px - 2, ay - 1, 4, 1);
@@ -3113,25 +3268,25 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               ctx.fillRect(px - 1, ay - 1, 2, 1);
             }
 
-            // Clear, High-Contrast Broadcast Nameplate above player head
+            // Crisp 16-Bit Pixel Nameplate above player head
             const distToBall = Math.hypot(wx - activeBall.x, wy - activeBall.y);
             if (isCarrier || isP1 || isP2 || distToBall < 130) {
               const isFocus = isCarrier || isP1 || isP2;
               const lbl = isFocus ? `${pl.data.num} ${pl.data.name}` : pl.data.name;
               ctx.save();
-              ctx.font = isFocus
-                ? '700 8px "Plus Jakarta Sans", system-ui, sans-serif'
-                : '700 7px "Plus Jakarta Sans", system-ui, sans-serif';
+              ctx.font = isFocus ? '700 7px Silkscreen, monospace' : '400 6px Silkscreen, monospace';
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
               const tw = Math.ceil(ctx.measureText(lbl).width);
-              const pw = tw + (isFocus ? 10 : 8);
-              const ph = isFocus ? 12 : 10;
+              const pw = tw + (isFocus ? 8 : 6);
+              const ph = isFocus ? 11 : 9;
               const ny = Math.round(py - (isP1 || isP2 ? 43 : 36) * sc);
               const rx = Math.round(px - pw / 2);
               const ry = Math.round(ny - ph / 2);
 
-              ctx.fillStyle = isFocus ? 'rgba(6, 12, 24, 0.88)' : 'rgba(6, 12, 24, 0.68)';
+              ctx.fillStyle = '#0e1522';
+              ctx.fillRect(rx - 1, ry - 1, pw + 2, ph + 2);
+              ctx.fillStyle = isFocus ? 'rgba(10, 18, 32, 0.94)' : 'rgba(10, 18, 32, 0.76)';
               ctx.fillRect(rx, ry, pw, ph);
 
               const accent = isP1
@@ -3141,13 +3296,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
                 : isCarrier
                 ? '#facc15'
                 : pl.side === 'home'
-                ? 'rgba(56, 189, 248, 0.65)'
-                : 'rgba(248, 113, 113, 0.65)';
+                ? '#38bdf8'
+                : '#f87171';
               ctx.fillStyle = accent;
-              ctx.fillRect(rx, ry + ph - 1.5, pw, 1.5);
+              ctx.fillRect(rx, ry + ph - 1, pw, 1);
 
-              ctx.fillStyle = isFocus ? '#ffffff' : 'rgba(241, 245, 249, 0.9)';
-              ctx.fillText(lbl, px, ny - 0.5);
+              ctx.fillStyle = isFocus ? '#ffffff' : '#e2e8f0';
+              ctx.fillText(lbl, px, ny);
               ctx.restore();
             }
           }
@@ -3523,12 +3678,12 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             )}
           </div>
 
-          {/* Top-Center Pixel Cup Soccer Pill Scoreboard */}
+          {/* Top-Center 16-Bit Pixel Broadcast Scoreboard */}
           <div className="absolute left-1/2 -translate-x-1/2 top-0 flex flex-col items-center pointer-events-none">
-            <div className="px-3 py-0.5 bg-slate-800/95 border-2 border-b-0 border-slate-950 rounded-t-lg font-pixel text-[10px] sm:text-xs text-white tracking-wider shadow">
+            <div className="px-3 py-0.5 bg-slate-900 border-2 border-b-0 border-[#090d16] font-pixel text-[10px] sm:text-xs text-amber-300 tracking-wider shadow-[0_2px_0_#090d16]">
               {hudState.clockText}
             </div>
-            <div className="flex items-center bg-slate-700/95 border-2 border-slate-950 rounded-full px-1.5 py-0.5 shadow-2xl tabular-nums">
+            <div className="flex items-center bg-slate-800/95 border-2 border-[#090d16] px-2 py-0.5 shadow-[0_3px_0_#090d16] tabular-nums">
               <div className="flex items-center gap-1.5 pl-1 pr-2">
                 <canvas ref={homeJerseyRef} width={36} height={36} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
                 <canvas ref={homeCrestRef} width={48} height={48} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
@@ -3537,9 +3692,9 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 px-3 py-0.5 bg-[#8b2c2c] border-2 border-slate-950 rounded-full font-pixel text-sm sm:text-base text-white drop-shadow-[0_1px_0_#000]">
+              <div className="flex items-center gap-1.5 px-3 py-0.5 bg-[#991b1b] border-2 border-[#090d16] font-pixel text-sm sm:text-base text-white drop-shadow-[0_1px_0_#000]">
                 <span>{hudState.homeScore}</span>
-                <span className="text-rose-200">-</span>
+                <span className="text-amber-300">:</span>
                 <span>{hudState.awayScore}</span>
               </div>
 
@@ -3629,10 +3784,10 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           <div
             className={`${
               showTouchControls ? 'hidden lg:flex' : 'flex'
-            } flex-col gap-1 bg-slate-950/80 border-2 border-slate-900 rounded-lg px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-xl`}
+            } flex-col gap-1 bg-slate-950/90 border-2 border-[#090d16] px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-[0_3px_0_#090d16]`}
           >
             <div className="flex items-center gap-1.5">
-              <div className="grid grid-cols-8 gap-0.5 w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-slate-950">
+              <div className="grid grid-cols-8 gap-0.5 w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
                 {Array.from({ length: 8 }).map((_, idx) => {
                   const active = hudState.p1Power >= (idx + 1) * 12.5;
                   return (
@@ -3654,7 +3809,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300">CHUTE</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <div className="w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-slate-950">
+              <div className="w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
                 <div className="h-full bg-cyan-400 transition-all duration-75" style={{ width: `${hudState.p1Stamina}%` }} />
               </div>
               <span className="font-pixel text-[8px] sm:text-[9px] text-cyan-300">FÔLEGO</span>
@@ -3666,9 +3821,9 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
           <div className="flex flex-col items-center gap-1">
             {showTouchControls && (
-              <div className="lg:hidden flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-md px-2 py-0.5 text-[9px] font-pixel text-white tabular-nums">
+              <div className="lg:hidden flex items-center gap-2 bg-slate-950/88 border-2 border-[#090d16] px-2 py-0.5 text-[9px] font-pixel text-white tabular-nums">
                 <span className="text-cyan-300 truncate max-w-[78px]">{hudState.p1Name}</span>
-                <div className="w-12 h-2 bg-slate-900 border border-slate-950">
+                <div className="w-12 h-2 bg-slate-900 border border-[#090d16]">
                   <div
                     className={`h-full transition-all duration-75 ${
                       hudState.p1Power > 65 ? 'bg-rose-500' : hudState.p1Power > 10 ? 'bg-amber-400' : 'bg-cyan-400'
@@ -3682,7 +3837,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               ref={radarRef}
               width={160}
               height={76}
-              className={`pixelated border-2 border-white/65 rounded bg-emerald-900 shadow-2xl ${
+              className={`pixelated border-2 border-slate-100/80 bg-emerald-900 shadow-[0_3px_0_#090d16] ${
                 showTouchControls
                   ? 'w-[94px] h-[44px] sm:w-[144px] sm:h-[68px] lg:w-[196px] lg:h-[92px]'
                   : 'w-[116px] h-[55px] sm:w-[196px] sm:h-[92px]'
@@ -3693,11 +3848,11 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           <div
             className={`${
               showTouchControls ? 'hidden lg:flex' : 'flex'
-            } flex-col items-end gap-1 bg-slate-950/80 border-2 border-slate-900 rounded-lg px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-xl`}
+            } flex-col items-end gap-1 bg-slate-950/90 border-2 border-[#090d16] px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-[0_3px_0_#090d16]`}
           >
             <div className="flex items-center gap-1.5">
               <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300">CHUTE</span>
-              <div className="grid grid-cols-8 gap-0.5 w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-slate-950">
+              <div className="grid grid-cols-8 gap-0.5 w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
                 {Array.from({ length: 8 }).map((_, idx) => {
                   const active = hudState.p2Power >= (idx + 1) * 12.5;
                   return (
@@ -3719,7 +3874,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             </div>
             <div className="flex items-center gap-1.5">
               <span className="font-pixel text-[8px] sm:text-[9px] text-rose-300">FÔLEGO</span>
-              <div className="w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-slate-950">
+              <div className="w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
                 <div className="h-full bg-rose-400 transition-all duration-75" style={{ width: `${hudState.p2Stamina}%` }} />
               </div>
             </div>
