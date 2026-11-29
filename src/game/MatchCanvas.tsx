@@ -2219,8 +2219,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         }
 
         if (pl.action === 'dive') {
-          const gkDiveMult = pl.side === 'away' ? diff.gkSpeedMult : 1.08;
-          const diveSpd = (232 + (pl.data.ovr - 75) * 2.2) * gkDiveMult;
+          const gkDiveMult = pl.side === 'away' ? diff.gkSpeedMult : 0.96;
+          const diveSpd = (182 + (pl.data.ovr - 75) * 1.8) * gkDiveMult;
           const gkLineX = pl.side === 'home' ? -PITCH.halfW + 16 : PITCH.halfW - 16;
           pl.x += (gkLineX - pl.x) * Math.min(1, dt * 8);
           pl.y += pl.diveDir * diveSpd * dt;
@@ -2282,24 +2282,24 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             mx = dx / d;
             my = dy / d;
           }
-          spd *= (pl.side === 'away' ? diff.gkSpeedMult : 1.05) * 1.15;
+          spd *= (pl.side === 'away' ? diff.gkSpeedMult : 0.96) * 0.95;
           pl.dirX = pl.side === 'home' ? 1 : -1;
 
           if (g.ball.owner === pl && pl.aiPassCooldown <= 0) {
             performPass(pl, pl.side === 'home' ? 1 : -1, (Math.random() - 0.5) * 0.8, 'short');
           } else if (!g.ball.owner) {
-            const headingToGoal = pl.side === 'home' ? g.ball.vx < -95 : g.ball.vx > 95;
+            const headingToGoal = pl.side === 'home' ? g.ball.vx < -115 : g.ball.vx > 115;
             const distToLine = Math.abs(gkX - g.ball.x);
-            if (headingToGoal && distToLine < 310) {
-              const eta = distToLine / Math.max(95, Math.abs(g.ball.vx));
+            if (headingToGoal && distToLine < 235) {
+              const eta = distToLine / Math.max(115, Math.abs(g.ball.vx));
               const predY = g.ball.y + g.ball.vy * eta + 0.5 * g.ball.curve * eta * eta;
               if (
-                eta < 0.75 &&
-                Math.abs(predY - pl.y) > 7 &&
-                Math.abs(predY) < PITCH.goalHalfW + 26
+                eta < 0.56 &&
+                Math.abs(predY - pl.y) > 9 &&
+                Math.abs(predY) < PITCH.goalHalfW + 14
               ) {
                 pl.action = 'dive';
-                pl.actionTimer = 0.46;
+                pl.actionTimer = 0.44;
                 pl.diveDir = predY > pl.y ? 1 : -1;
               }
             }
@@ -2469,7 +2469,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             if (pl.ejected || pl.stunTimer > 0) continue;
             const isGk = pl.slot === 'GOL';
             if (!isGk && b.z >= 24) continue;
-            const r = isGk ? (pl.action === 'dive' ? 27 : 18) : 13;
+            const r = isGk ? (pl.action === 'dive' ? 19 : 14) : 13;
             const hitDist = distToSeg(pl.x, pl.y, prevBx, prevBy, b.x, b.y);
             if (hitDist < r) {
               if (pl.offsideFlagged && b.lastTouchTeam === pl.side) {
@@ -2486,6 +2486,10 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               for (const x of g.players) x.offsideFlagged = false;
 
               if (isTraining && trainingModeRef.current !== 'free' && pl.side === 'away') {
+                if (isGk && speed > 215 && (b.z > 24 || Math.abs(b.y) > PITCH.goalHalfW * 0.58) && Math.random() < 0.55) {
+                  b.pickupCooldown = 0.14;
+                  continue;
+                }
                 g.training.attempts++;
                 g.training.streak = 0;
                 if (trainingModeRef.current === 'penalties') g.training.penHistory.push('miss');
@@ -2502,39 +2506,59 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
                 break;
               }
 
-              const ovrSaveAdj = (pl.data.ovr - 75) * 0.008;
-              const saveChance = Math.max(
-                0.35,
-                Math.min(0.95, (pl.side === 'away' ? 0.52 + diff.gkSaveBonus : 0.65) + ovrSaveAdj)
-              );
-              if (isGk && speed > 210 && Math.random() < saveChance) {
-                b.x = pl.side === 'home' ? -PITCH.halfW + 24 : PITCH.halfW - 24;
-                b.vx = (pl.side === 'home' ? 1 : -1) * (170 + Math.random() * 55);
-                b.vy = (pl.y >= 0 ? 1 : -1) * (95 + Math.random() * 75);
-                b.vz = 42;
-                b.curve = 0;
-                b.pickupCooldown = 0.26;
-                AudioFX.playKick(0.48);
-                spawnDust(b.x, b.y, 7, '#ffffff');
-                announce(`ESPALMA ${pl.data.name.toUpperCase()}! DEFESAÇA ESPETACULAR!`, true);
-              } else {
-                b.prevTouchPlayer = b.lastTouchPlayer;
-                b.owner = pl;
-                b.lastTouchTeam = pl.side;
-                b.lastTouchPlayer = pl;
-                b.pickupCooldown = 0.14;
-                if (isGk) pl.aiPassCooldown = 0.45;
-                if (pl.side === 'home' && !isGk && lockedIdx === undefined) g.activeHome = pl;
-                if (pl.side === 'away' && !isGk && hasHumanAway) g.activeAway = pl;
+              if (isGk && speed > 175) {
+                const ovrSaveAdj = (pl.data.ovr - 75) * 0.007;
+                const cornerPenalty = Math.abs(b.y) > PITCH.goalHalfW * 0.58 ? 0.14 : 0;
+                const heightPenalty = b.z > 22 ? 0.12 : 0;
+                const speedPenalty = speed > 300 ? 0.12 : 0;
+                const saveChance = Math.max(
+                  0.18,
+                  Math.min(
+                    0.74,
+                    (pl.side === 'away' ? 0.28 + diff.gkSaveBonus : 0.4) +
+                      ovrSaveAdj -
+                      cornerPenalty -
+                      heightPenalty -
+                      speedPenalty
+                  )
+                );
+                if (Math.random() >= saveChance) {
+                  // Shot beats the keeper's fingertips instead of being grabbed
+                  b.vx *= 0.9;
+                  b.vy *= 0.9;
+                  b.pickupCooldown = 0.18;
+                  continue;
+                }
+                if (speed > 225 || pl.action === 'dive') {
+                  b.x = pl.side === 'home' ? -PITCH.halfW + 24 : PITCH.halfW - 24;
+                  b.vx = (pl.side === 'home' ? 1 : -1) * (170 + Math.random() * 55);
+                  b.vy = (pl.y >= 0 ? 1 : -1) * (95 + Math.random() * 75);
+                  b.vz = 42;
+                  b.curve = 0;
+                  b.pickupCooldown = 0.26;
+                  AudioFX.playKick(0.48);
+                  spawnDust(b.x, b.y, 7, '#ffffff');
+                  announce(`ESPALMA ${pl.data.name.toUpperCase()}! DEFESAÇA ESPETACULAR!`, true);
+                  break;
+                }
+              }
 
-                if (pl === g.activeHome && g.p1Buffer) {
-                  const buf = g.p1Buffer;
-                  g.p1Buffer = null;
-                  if (buf.kind === 'shot') {
-                    performShot(pl, 0.78, buf.aimY, b.z > 6);
-                  } else {
-                    performPass(pl, buf.aimX, buf.aimY, buf.kind);
-                  }
+              b.prevTouchPlayer = b.lastTouchPlayer;
+              b.owner = pl;
+              b.lastTouchTeam = pl.side;
+              b.lastTouchPlayer = pl;
+              b.pickupCooldown = 0.14;
+              if (isGk) pl.aiPassCooldown = 0.45;
+              if (pl.side === 'home' && !isGk && lockedIdx === undefined) g.activeHome = pl;
+              if (pl.side === 'away' && !isGk && hasHumanAway) g.activeAway = pl;
+
+              if (pl === g.activeHome && g.p1Buffer) {
+                const buf = g.p1Buffer;
+                g.p1Buffer = null;
+                if (buf.kind === 'shot') {
+                  performShot(pl, 0.78, buf.aimY, b.z > 6);
+                } else {
+                  performPass(pl, buf.aimX, buf.aimY, buf.kind);
                 }
               }
               break;
@@ -3309,7 +3333,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             const pos = worldToScreen(wx, wy, 0, camOverride);
             const px = pos.x;
             const py = pos.y;
-            const sc = 0.92 * pos.scale;
+            const sc = 1.04 * pos.scale;
 
             const isP1 = !isOnlineGuest && pl === g.activeHome;
             const isP2 = (isTwoPlayer || isOnlineHost || isOnlineGuest) && pl === g.activeAway;
