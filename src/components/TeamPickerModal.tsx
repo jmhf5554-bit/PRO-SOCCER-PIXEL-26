@@ -40,6 +40,15 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
     }
   }, [open, initialLeagueId]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   const filteredTeams = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (q) {
@@ -52,6 +61,15 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
     if (teams) return teams;
     return availableTeams.filter((t) => t.leagueId === leagueId);
   }, [availableTeams, teams, leagueId, query]);
+
+  const handleRandomPick = () => {
+    const pool = filteredTeams.length > 0 ? filteredTeams : availableTeams;
+    if (pool.length === 0) return;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    AudioFX.playSelectBeep(true);
+    onSelect(pick, pick.leagueId);
+    onClose();
+  };
 
   if (!open) return null;
 
@@ -70,27 +88,48 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
               {title}
             </h3>
             <p className="text-xs text-slate-400">
-              Toque ou clique no escudo para escolher o time
+              Toque ou clique no escudo para escolher ({filteredTeams.length} clubes visíveis)
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-white cursor-pointer"
-          >
-            Fechar
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRandomPick}
+              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/45 text-xs font-extrabold text-emerald-200 cursor-pointer transition"
+            >
+              Sortear Clube
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-white cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
         </div>
 
         {/* Search + League Filter */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar clube pelo nome ou sigla (ex: FLA, PAL, Real)..."
-            className="w-full min-h-[44px] bg-slate-900 border border-white/15 rounded-xl px-3.5 text-xs font-semibold text-white placeholder:text-slate-500"
-          />
+          <div className="relative">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar clube pelo nome ou sigla (ex: FLA, PAL, Real)..."
+              className="w-full min-h-[44px] bg-slate-900 border border-white/15 rounded-xl pl-3.5 pr-9 text-xs font-semibold text-white placeholder:text-slate-500"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Limpar busca"
+                onClick={() => setQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                ×
+              </button>
+            )}
+          </div>
 
           {!teams && (
             <select

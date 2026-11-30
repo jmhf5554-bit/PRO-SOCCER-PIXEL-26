@@ -3,6 +3,7 @@ import { Narrator } from '../audio/narrator';
 import { AudioFX } from '../audio/sound';
 import { ClubCrest } from '../components/ClubPreview';
 import { MobileControls, TouchInputState, createEmptyTouchInput } from '../components/MobileControls';
+import { ManageablePlayer, TeamManagementModal } from '../components/TeamManagementModal';
 import { DIFFICULTIES, getTeamBench } from '../data/leagues';
 import {
   CelebrateVariant,
@@ -275,10 +276,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
   const initialBench = useMemo(() => getTeamBench(config.homeTeam), [config.homeTeam]);
   const [benchList, setBenchList] = useState<PlayerSpec[]>(initialBench);
   const [subsUsed, setSubsUsed] = useState(0);
-  const [selectedSubStarterIdx, setSelectedSubStarterIdx] = useState<number | null>(null);
-  const [squadSnapshot, setSquadSnapshot] = useState<
-    { slotIdx: number; name: string; num: number; role: string; ovr: number; stamina: number; yellowCards: number; ejected: boolean }[]
-  >([]);
+  const [captainIdx, setCaptainIdx] = useState(4);
+  const [squadSnapshot, setSquadSnapshot] = useState<(ManageablePlayer & { slotIdx: number })[]>([]);
 
   const [hudState, setHudState] = useState({
     homeScore: 0,
@@ -534,6 +533,8 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       })),
       activeHome: null as PlayerEntity | null,
       activeAway: null as PlayerEntity | null,
+      passTarget: null as PlayerEntity | null,
+      halftimeDone: false,
       p1Charging: false,
       p1Power: 0,
       p1Buffer: null as { kind: 'short' | 'through' | 'cross' | 'shot'; aimX: number; aimY: number; ttl: number } | null,
@@ -893,7 +894,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         : () => {};
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
       if (g.state === 'PRE_MATCH' && (e.code === 'Space' || e.code === 'KeyK' || e.code === 'Enter')) {
         skipPreMatchRef.current = true;
         return;
@@ -1109,7 +1110,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       g.ball.vx = (dx / dist) * spd;
       g.ball.vy = (dy / dist) * spd;
       g.ball.vz = kind === 'cross' ? 162 : kind === 'through' ? 28 : 16;
-      AudioFX.playKick(kind === 'cross' ? 0.55 : 0.34);
+      AudioFX.playPass(kind !== 'short');
       spawnDust(g.ball.x, g.ball.y, 4, '#bbf7d0');
     };
 
@@ -1210,12 +1211,17 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       if (side === 'home' && lockedIdx !== undefined) return;
       const current = side === 'home' ? g.activeHome : g.activeAway;
       const cands = g.players.filter((p) => !p.ejected && p.side === side && p.slot !== 'GOL');
+      const attackDir = side === 'home' ? 1 : -1;
       let best = current;
-      let bestD = Infinity;
+      let bestScore = Infinity;
       for (const p of cands) {
-        const d = Math.hypot(p.x - g.ball.x, p.y - g.ball.y) + (p === current ? 35 : 0);
-        if (d < bestD) {
-          bestD = d;
+        const dist = Math.hypot(p.x - g.ball.x, p.y - g.ball.y);
+        // Prefer players positioned goal-side of the ball when defending
+        const trailingPenalty = (p.x - g.ball.x) * attackDir > 32 ? 28 : 0;
+        const currentPenalty = p === current ? 34 : 0;
+        const score = dist + trailingPenalty + currentPenalty;
+        if (score < bestScore) {
+          bestScore = score;
           best = p;
         }
       }
@@ -1351,6 +1357,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           g.bannerSub = `Sequência: ${g.training.streak}x · Pontos: ${g.training.points}`;
           g.bannerTimer = 1.25;
           spawnConfetti(g.ball.x, g.ball.y, config.homeTeam);
+          AudioFX.playNetSwish();
           AudioFX.playTargetHit();
           announce(`Golaço no treino! ${bonus} pontos conquistados!`, true);
         } else {
@@ -1413,6 +1420,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       triggerShake(9.5, 0.36);
       spawnConfetti(g.ball.x, g.ball.y, team);
       if (scorer) spawnConfetti(scorer.x, scorer.y, team);
+      AudioFX.playNetSwish();
       AudioFX.playWhistle('goal');
       AudioFX.playGoalCelebration();
       announce(`GOOOOOOOL! ${scorerTxt} marca para o ${team.name}! Comemoração: ${cel.label}!`, true);
@@ -1556,32 +1564,124 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       return { ix, iy };
     };
 
+    const pickBotPassOption = (pl: PlayerEntity) => {
+      const dir = pl.side === 'home' ? 1 : -1;
+      const opps = g.players.filter((o) => !o.ejected && o.side !== pl.side);
+      let deepestOppX = -dir * 999;
+      for (const opp of opps) {
+        if (opp.slot !== 'GOL' && opp.x * dir > deepestOppX * dir) deepestOppX = opp.x;
+      }
+
+      let bestTm: PlayerEntity | null = null;
+      let bestScore = -999;
+      for (const tm of g.players) {
+        if (tm.ejected || tm === pl || tm.side !== pl.side || tm.slot === 'GOL') continue;
+        const dx = tm.x - pl.x;
+        const dy = tm.y - pl.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 28 || dist > 330) continue;
+
+        // Avoid passing into obvious offside positions
+        if (tm.x * dir > 14 && (tm.x - pl.x) * dir > 10 && tm.x * dir > deepestOppX * dir + 6) continue;
+
+        let nearestOppToTm = 999;
+        let laneBlocked = 0;
+        for (const opp of opps) {
+          const dTm = Math.hypot(opp.x - tm.x, opp.y - tm.y);
+          if (dTm < nearestOppToTm) nearestOppToTm = dTm;
+          const segD = distToSeg(opp.x, opp.y, pl.x, pl.y, tm.x, tm.y);
+          if (segD < 18) laneBlocked += 1.25;
+        }
+
+        const forwardGain = (dx * dir) / 140;
+        const spaceBonus = Math.min(1.1, nearestOppToTm / 68);
+        const roleBonus = tm.data.role === 'ATA' ? 0.45 : tm.data.role === 'MEI' ? 0.25 : 0;
+        const distPenalty = dist > 230 ? (dist - 230) / 180 : 0;
+        const score = forwardGain * 1.15 + spaceBonus + roleBonus - laneBlocked - distPenalty;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTm = tm;
+        }
+      }
+      return { target: bestTm, score: bestScore };
+    };
+
     const computeAI = (pl: PlayerEntity) => {
       const dir = pl.side === 'home' ? 1 : -1;
       const b = g.ball;
       const teamHas = b.owner && b.owner.side === pl.side;
       const oppHas = b.owner && b.owner.side !== pl.side;
+      const opps = g.players.filter((o) => !o.ejected && o.side !== pl.side);
+
+      let deepestOppX = -dir * 999;
+      for (const opp of opps) {
+        if (opp.slot !== 'GOL' && opp.x * dir > deepestOppX * dir) deepestOppX = opp.x;
+      }
 
       if (b.owner === pl) {
         const goalX = PITCH.halfW * dir;
         const distToGoal = Math.abs(goalX - pl.x);
-        const smartBoost = pl.side === 'away' ? diff.punishFactor : 0.45;
-        if (distToGoal < 245 && Math.abs(pl.y) < 142 && Math.random() < diff.shotFreq) {
-          const openCorner = (pl.y >= 0 ? -1 : 1) * (0.72 + Math.random() * 0.25);
-          performShot(pl, 0.65 + Math.random() * 0.35, openCorner);
+        const smartBoost = pl.side === 'away' ? diff.punishFactor : 0.72;
+        const passFactor = pl.side === 'away' ? diff.passRate : Math.max(0.24, diff.passRate);
+
+        // 1. Shoot when in good scoring range
+        if (distToGoal < 235 && Math.abs(pl.y) < 138 && Math.random() < diff.shotFreq) {
+          const openCorner = (pl.y >= 0 ? -1 : 1) * (0.74 + Math.random() * 0.24);
+          performShot(pl, 0.68 + Math.random() * 0.32, openCorner);
           return { mx: 0, my: 0 };
         }
-        const nearOpp = g.players
-          .filter((o) => !o.ejected && o.side !== pl.side)
-          .reduce((min, o) => Math.min(min, Math.hypot(o.x - pl.x, o.y - pl.y)), 999);
-        if (nearOpp < 68 && pl.aiPassCooldown <= 0 && Math.random() < diff.passRate) {
-          pl.aiPassCooldown = Math.max(0.24, 0.68 - smartBoost * 0.38);
-          performPass(pl, dir, (Math.random() - 0.5) * 0.9, Math.random() < 0.42 ? 'through' : 'short');
-          return { mx: 0, my: 0 };
+
+        // 2. Find nearest pressure & best open teammate
+        let nearOpp = 999;
+        let nearOppY = pl.y;
+        for (const o of opps) {
+          const od = Math.hypot(o.x - pl.x, o.y - pl.y);
+          if (od < nearOpp) {
+            nearOpp = od;
+            nearOppY = o.y;
+          }
         }
-        const tx = goalX - 65 * dir;
-        const ty = Math.max(-92, Math.min(92, pl.y + Math.sin(g.elapsed * 2.8 + pl.homeY) * 44));
-        return { mx: tx - pl.x, my: ty - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.96) };
+
+        if (pl.aiPassCooldown <= 0) {
+          const { target, score } = pickBotPassOption(pl);
+          const onWingCross = distToGoal < 195 && Math.abs(pl.y) > 76;
+          const underTightPress = nearOpp < 56;
+          const underMediumPress = nearOpp < 96;
+          const isBuildUpRole = pl.data.role === 'ZAG' || pl.data.role === 'MEI';
+
+          if (target) {
+            const wantPass =
+              (underTightPress && Math.random() < 0.52 + smartBoost * 0.42) ||
+              (underMediumPress && score > 0.15 && Math.random() < passFactor * 1.45) ||
+              (onWingCross && Math.random() < passFactor * 1.35) ||
+              (isBuildUpRole && score > 0.32 && Math.random() < passFactor * 0.75) ||
+              (score > 0.78 && Math.random() < passFactor * 0.85);
+
+            if (wantPass) {
+              const kind: 'short' | 'through' | 'cross' = onWingCross
+                ? 'cross'
+                : (target.x - pl.x) * dir > 55 && target.data.role === 'ATA' && Math.random() < 0.55
+                ? 'through'
+                : 'short';
+              const aimX = target.x - pl.x;
+              const aimY = target.y - pl.y;
+              pl.aiPassCooldown = Math.max(0.28, 0.75 - smartBoost * 0.38);
+              performPass(pl, aimX, aimY, kind);
+              return { mx: 0, my: 0 };
+            }
+          } else if (underTightPress && Math.random() < passFactor) {
+            pl.aiPassCooldown = 0.45;
+            performPass(pl, dir, (Math.random() - 0.5) * 0.7, 'short');
+            return { mx: 0, my: 0 };
+          }
+        }
+
+        // 3. Dribble into space while slightly evading closest marker
+        const avoidY = nearOpp < 80 ? (pl.y >= nearOppY ? 34 : -34) : 0;
+        const tx = goalX - 72 * dir;
+        const ty = Math.max(-125, Math.min(125, pl.y + avoidY + Math.sin(g.elapsed * 2.4 + pl.homeY) * 26));
+        return { mx: tx - pl.x, my: ty - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.98) };
       }
 
       const tms = g.players.filter(
@@ -1592,12 +1692,15 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       const secondClosest = ranked[1] || null;
       const bestD = closest ? Math.hypot(closest.x - b.x, closest.y - b.y) : 9999;
 
-      const pressDistBoost = pl.side === 'home' && mentalityRef.current === 'pressao_alta' ? 155 : 112;
+      // Loose ball / incoming team pass: closest bot moves quickly to receive/collect
+      const pressDistBoost = pl.side === 'home' && mentalityRef.current === 'pressao_alta' ? 175 : 135;
+      const receivingPass = !b.owner && b.lastTouchTeam === pl.side && pl === closest && bestD < 260;
       const shouldPress =
+        receivingPass ||
         (pl.side === 'away' &&
           !hasHumanAway &&
           ((pl === closest && bestD < diff.pressDist) ||
-            (diff.punishFactor >= 0.72 && pl === secondClosest && oppHas && Math.hypot(pl.x - b.x, pl.y - b.y) < 165))) ||
+            (diff.punishFactor >= 0.72 && pl === secondClosest && oppHas && Math.hypot(pl.x - b.x, pl.y - b.y) < 170))) ||
         (pl.side === 'home' && !b.owner && pl === closest && bestD < pressDistBoost);
 
       if (shouldPress) {
@@ -1611,30 +1714,41 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           performTackle(pl);
           return { mx: 0, my: 0 };
         }
-        return { mx: b.x - pl.x, my: b.y - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.96) };
+        const leadX = !b.owner ? b.x + b.vx * 0.14 : b.x;
+        const leadY = !b.owner ? b.y + b.vy * 0.14 : b.y;
+        return { mx: leadX - pl.x, my: leadY - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.98) };
       }
 
-      let tx = pl.homeX + b.x * 0.46;
+      // Off-ball support & passing triangles (works accurately for BOTH home dir=1 and away dir=-1)
+      let tx = pl.homeX + b.x * 0.48;
       let ty = pl.homeY + b.y * 0.34;
       if (teamHas && b.owner) {
-        tx += 124 * dir;
+        tx += 118 * dir;
         if (pl.data.role === 'ATA' || pl.data.role === 'MEI') {
-          const attackPush = pl.data.role === 'ATA' ? 155 : 102;
-          tx = Math.max(tx, b.x + attackPush * dir);
-          const laneSpread = pl.homeY >= 0 ? 52 : -52;
-          const carrierOverlap = Math.abs(pl.y - b.owner.y) < 42 ? (pl.y >= b.owner.y ? 35 : -35) : 0;
-          ty = pl.homeY * 0.72 + b.y * 0.18 + laneSpread * 0.25 + carrierOverlap;
+          const attackPush = pl.data.role === 'ATA' ? 148 : 88;
+          const targetAheadX = b.x + attackPush * dir;
+          tx = dir > 0 ? Math.max(tx, targetAheadX) : Math.min(tx, targetAheadX);
+
+          // Stay smartly onside relative to deepest opponent defender
+          const maxOnsideX = deepestOppX - 10 * dir;
+          if (tx * dir > maxOnsideX * dir && maxOnsideX * dir > 12) {
+            tx = maxOnsideX;
+          }
+
+          const laneSpread = pl.homeY >= 0 ? 64 : -64;
+          const carrierOverlap = Math.abs(pl.y - b.owner.y) < 52 ? (pl.y >= b.owner.y ? 48 : -48) : 0;
+          ty = pl.homeY * 0.68 + b.y * 0.16 + laneSpread * 0.32 + carrierOverlap;
         }
       } else if (oppHas) {
-        tx -= 72 * dir;
+        tx -= 76 * dir;
       }
-      tx = Math.max(-PITCH.halfW + 45, Math.min(PITCH.halfW - 45, tx));
-      ty = Math.max(-PITCH.halfH + 28, Math.min(PITCH.halfH - 28, ty));
+      tx = Math.max(-PITCH.halfW + 42, Math.min(PITCH.halfW - 42, tx));
+      ty = Math.max(-PITCH.halfH + 26, Math.min(PITCH.halfH - 26, ty));
 
       const dx = tx - pl.x;
       const dy = ty - pl.y;
       if (Math.hypot(dx, dy) < 10) return { mx: 0, my: 0 };
-      return { mx: dx, my: dy, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult * 0.94 : 0.94) };
+      return { mx: dx, my: dy, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult * 0.96 : 0.96) };
     };
 
     const recordSnapshot = () => {
@@ -1981,6 +2095,17 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
       if (!isTraining) {
         g.elapsed += dt;
+        if (!g.halftimeDone && g.elapsed >= matchDuration * 0.5 && g.state === 'PLAYING') {
+          g.halftimeDone = true;
+          for (const pl of g.players) {
+            if (!pl.ejected) pl.stamina = Math.min(100, pl.stamina + 18);
+          }
+          g.bannerText = '2º TEMPO!';
+          g.bannerSub = `${config.homeTeam.abbr} ${g.homeScore} x ${g.awayScore} ${config.awayTeam.abbr} · Fôlego recuperado`;
+          g.bannerTimer = 1.6;
+          AudioFX.playWhistle('halftime');
+          announce('Começa o segundo tempo! Jogadores recuperam fôlego!', true);
+        }
         if (g.elapsed >= matchDuration) {
           finishGameNow();
           return;
@@ -1996,7 +2121,12 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       const p1Move = getP1Move();
       const tIn = touchInputRef.current;
       const homeHasBall = g.ball.owner && g.ball.owner.side === 'home';
-      const p1ShiftJust = keysJust.has('ShiftLeft') || keysJust.has('ShiftRight') || tIn.switchJust;
+      const p1ShiftJust =
+        keysJust.has('ShiftLeft') ||
+        keysJust.has('ShiftRight') ||
+        keysJust.has('KeyQ') ||
+        keysJust.has('Tab') ||
+        tIn.switchJust;
       const p1SprintHeld = keysHeld.has('ShiftLeft') || keysHeld.has('ShiftRight') || tIn.sprintHeld;
       const p1ShortPass = keysJust.has('KeyJ') || keysJust.has('KeyX') || tIn.passJust;
       const p1ThroughPass = keysJust.has('KeyH') || tIn.throughJust;
@@ -2008,6 +2138,10 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
       if (homeHasBall && lockedIdx === undefined) g.activeHome = g.ball.owner;
       const p1 = g.activeHome;
+      g.passTarget =
+        p1 && g.ball.owner === p1 && g.state === 'PLAYING'
+          ? findPassTarget(p1, p1Move.ix, p1Move.iy)
+          : null;
 
       if (g.p1Buffer) {
         g.p1Buffer.ttl -= dt;
@@ -2058,29 +2192,29 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         g.p1Charging = false;
         g.p1Power = 0;
         const p1DistToBall = p1 ? Math.hypot(p1.x - g.ball.x, p1.y - g.ball.y) : 999;
-        const ballFreeAndClose = !g.ball.owner && p1DistToBall < 115;
+        const ballFreeAndClose = !g.ball.owner && p1DistToBall < 130;
 
         if ((p1ShortPass || p1ThroughPass || p1CrossPass) && ballFreeAndClose) {
           g.p1Buffer = {
             kind: p1CrossPass ? 'cross' : p1ThroughPass ? 'through' : 'short',
             aimX: p1Move.ix,
             aimY: p1Move.iy,
-            ttl: 0.3
+            ttl: 0.36
           };
         } else if (p1ShortPass && !p1ShiftJust) {
           switchClosest('home');
         }
 
         if (p1ShootJust && p1 && p1.slot !== 'GOL' && !p1.ejected) {
-          if (!g.ball.owner && g.ball.z > 8 && p1DistToBall < 38) {
+          if (!g.ball.owner && g.ball.z > 6 && p1DistToBall < 44) {
             performShot(p1, 0.92, p1Move.iy, true);
             if (isTraining) {
               g.training.shotLive = true;
               g.training.shotIdleTimer = 0;
               g.training.volleyScored = true;
             }
-          } else if (ballFreeAndClose && p1DistToBall < 92) {
-            g.p1Buffer = { kind: 'shot', aimX: p1Move.ix, aimY: p1Move.iy, ttl: 0.28 };
+          } else if (ballFreeAndClose && p1DistToBall < 105) {
+            g.p1Buffer = { kind: 'shot', aimX: p1Move.ix, aimY: p1Move.iy, ttl: 0.34 };
           } else {
             performTackle(p1);
           }
@@ -2286,7 +2420,12 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           pl.dirX = pl.side === 'home' ? 1 : -1;
 
           if (g.ball.owner === pl && pl.aiPassCooldown <= 0) {
-            performPass(pl, pl.side === 'home' ? 1 : -1, (Math.random() - 0.5) * 0.8, 'short');
+            const { target } = pickBotPassOption(pl);
+            if (target) {
+              performPass(pl, target.x - pl.x, target.y - pl.y, 'short');
+            } else {
+              performPass(pl, pl.side === 'home' ? 1 : -1, (Math.random() - 0.5) * 0.7, 'short');
+            }
           } else if (!g.ball.owner) {
             const headingToGoal = pl.side === 'home' ? g.ball.vx < -115 : g.ball.vx > 115;
             const distToLine = Math.abs(gkX - g.ball.x);
@@ -2849,6 +2988,18 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       [-430, 430].forEach((fx) => {
         const fp = worldToScreen(fx, -PITCH.halfH - 185, 0, camOverride);
         if (fp.x > -40 && fp.x < CANVAS_W + 40) {
+          if (weather === 'night') {
+            ctx.fillStyle = 'rgba(254, 249, 195, 0.14)';
+            ctx.fillRect(fp.x - 19, fp.y - 26, 38, 22);
+            ctx.fillStyle = 'rgba(254, 240, 138, 0.08)';
+            ctx.beginPath();
+            ctx.moveTo(fp.x - 12, fp.y - 10);
+            ctx.lineTo(fp.x + 12, fp.y - 10);
+            ctx.lineTo(fp.x + 88, fp.y + 150);
+            ctx.lineTo(fp.x - 88, fp.y + 150);
+            ctx.closePath();
+            ctx.fill();
+          }
           ctx.fillStyle = '#0e1522';
           ctx.fillRect(fp.x - 13, fp.y - 22, 26, 14);
           ctx.fillStyle = '#334155';
@@ -3337,6 +3488,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
             const isP1 = !isOnlineGuest && pl === g.activeHome;
             const isP2 = (isTwoPlayer || isOnlineHost || isOnlineGuest) && pl === g.activeAway;
+            const isPassTarget = !snap && !isOnlineGuest && g.passTarget === pl && pl !== g.activeHome;
             const isCarrier = snap ? snap.ball.ownerId === pl.id : g.ball.owner === pl;
 
             // 16-Bit Pixel-Stepped 4-Arc Selector Ring (no anti-aliased ellipse blur)
@@ -3362,6 +3514,15 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
                   ctx.fillRect(sx, sy, 2, 1);
                 }
               }
+            } else if (isPassTarget) {
+              // Subtle pixel pass-target brackets on intended teammate
+              const pulse = Math.round(Math.sin(nowSec * 9) * 1);
+              const rx = Math.round(9 * pos.scale + pulse);
+              const ry = Math.round(4 * pos.scale);
+              ctx.fillStyle = 'rgba(34, 211, 238, 0.72)';
+              ctx.fillRect(px - rx, py - 1, 3, 2);
+              ctx.fillRect(px + rx - 2, py - 1, 3, 2);
+              ctx.fillRect(px - 2, py + ry, 4, 1);
             }
 
             if (!snap && ((isP1 && g.p1Charging) || (isP2 && g.p2Charging))) {
@@ -3371,6 +3532,15 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               ctx.fillRect(px - Math.floor(bw / 2), py + 6, bw, 4);
               ctx.fillStyle = pwr > 0.7 ? '#ef4444' : pwr > 0.4 ? '#facc15' : '#22c55e';
               ctx.fillRect(px - Math.floor(bw / 2) + 1, py + 7, Math.max(2, Math.round((bw - 2) * pwr)), 2);
+              if (isP1) {
+                const mvAim = getP1Move();
+                const aimEndY = mvAim.iy !== 0 ? mvAim.iy * (PITCH.goalHalfW - 8) : pl.y * 0.25;
+                const guidePos = worldToScreen(pl.x + 28, pl.y + (aimEndY - pl.y) * 0.16, 4, camOverride);
+                ctx.fillStyle = '#0e1522';
+                ctx.fillRect(guidePos.x - 2, guidePos.y - 2, 5, 5);
+                ctx.fillStyle = '#facc15';
+                ctx.fillRect(guidePos.x - 1, guidePos.y - 1, 3, 3);
+              }
             }
 
             drawHDPlayerSprite(ctx, px, py, sc, pl.data, pl.team, pl.useAway, {
@@ -3397,6 +3567,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               ctx.fillRect(px - 3, ay - 4, 6, 1);
               ctx.fillRect(px - 2, ay - 3, 4, 2);
               ctx.fillRect(px - 1, ay - 1, 2, 1);
+            } else if (isPassTarget) {
+              const bob = Math.round(Math.sin(nowSec * 10) * 1);
+              const ay = Math.round(py - 29 * sc + bob);
+              ctx.fillStyle = '#0e1522';
+              ctx.fillRect(px - 2, ay - 3, 5, 4);
+              ctx.fillStyle = '#22d3ee';
+              ctx.fillRect(px - 1, ay - 2, 3, 2);
             }
 
             // Crisp 16-Bit Pixel Nameplate above player head
@@ -3463,7 +3640,24 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       } else if (weather === 'rain') {
         for (const rd of g.rainDrops) {
           plotPixelLine(rd.x, rd.y, rd.x - 3, rd.y + 10, 'rgba(203, 213, 225, 0.36)', 1);
+          if (rd.y > CANVAS_H - 22) {
+            ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';
+            ctx.fillRect(Math.round(rd.x - 2), Math.round(rd.y), 3, 1);
+          }
         }
+      }
+
+      // Off-screen ball directional indicator
+      const bScr = worldToScreen(activeBall.x, activeBall.y, activeBall.z, camOverride);
+      if (bScr.x < 6 || bScr.x > CANVAS_W - 6 || bScr.y < 6 || bScr.y > CANVAS_H - 6) {
+        const ix = Math.max(12, Math.min(CANVAS_W - 12, bScr.x));
+        const iy = Math.max(46, Math.min(CANVAS_H - 14, bScr.y));
+        ctx.fillStyle = '#0e1522';
+        ctx.fillRect(ix - 5, iy - 5, 10, 10);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(ix - 3, iy - 3, 6, 6);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ix - 1, iy - 1, 2, 2);
       }
 
       // Yellow / Red Card Toast Pixel Banner
@@ -3672,12 +3866,10 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         setSquadSnapshot(
           g.players
             .filter((p) => p.side === 'home')
+            .sort((a, b) => a.slotIdx - b.slotIdx)
             .map((p) => ({
+              ...p.data,
               slotIdx: p.slotIdx,
-              name: p.data.name,
-              num: p.data.num,
-              role: p.data.role,
-              ovr: p.data.ovr,
               stamina: Math.round(p.stamina),
               yellowCards: p.yellowCards,
               ejected: p.ejected
@@ -3713,10 +3905,9 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
     };
   }, [config, onFinish, weather]);
 
-  const handleSubstitute = (benchIdx: number) => {
-    if (selectedSubStarterIdx === null || subsUsed >= 5) return;
-    pendingSubRef.current = { starterIdx: selectedSubStarterIdx, benchIdx };
-    setSelectedSubStarterIdx(null);
+  const handleSubstitute = (starterIdx: number, benchIdx: number) => {
+    if (subsUsed >= 5) return;
+    pendingSubRef.current = { starterIdx, benchIdx };
   };
 
   return (
@@ -4103,188 +4294,69 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         </div>
       )}
 
-      {/* Pause & Squad Management Modal */}
-      {paused && (
+      {/* Pause & 5-Player Team Management Modal */}
+      {paused && pauseTab === 'menu' && (
         <div className="absolute inset-0 bg-black/75 backdrop-blur-sm z-30 flex items-center justify-center p-4">
           <div className="w-full max-w-2xl bg-slate-950 border border-white/15 rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-              <h2 className="font-display text-xl font-black text-amber-400">
-                {pauseTab === 'menu' ? 'Jogo Pausado' : `Gerenciamento de Elenco · ${config.homeTeam.abbr}`}
-              </h2>
+              <h2 className="font-display text-xl font-black text-amber-400">Jogo Pausado</h2>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setPauseTab('menu')}
-                  className={`min-h-[34px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
-                    pauseTab === 'menu' ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-200'
-                  }`}
+                  className="min-h-[34px] px-3.5 rounded-lg text-xs font-bold cursor-pointer bg-amber-400 text-slate-950"
                 >
                   Resumo & Controles
                 </button>
                 <button
                   type="button"
                   onClick={() => setPauseTab('squad')}
-                  className={`min-h-[34px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
-                    pauseTab === 'squad' ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-200'
-                  }`}
+                  className="min-h-[34px] px-3.5 rounded-lg text-xs font-bold cursor-pointer bg-blue-700 hover:bg-blue-600 text-white"
                 >
-                  Gerenciamento de Elenco
+                  Gerenciamento de Elenco (5v5)
                 </button>
               </div>
             </div>
 
-            {pauseTab === 'menu' ? (
-              <div className="space-y-4 text-left">
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowTouchControls((v) => !v)}
-                    className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold cursor-pointer ${
-                      showTouchControls
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                        : 'bg-slate-900 border-white/15 text-slate-300'
-                    }`}
-                  >
-                    Controles Touch na Tela: {showTouchControls ? 'Ligado' : 'Desligado'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleFullscreen}
-                    className="min-h-[44px] px-4 rounded-xl border border-white/15 bg-slate-900 text-xs font-bold text-slate-200 cursor-pointer"
-                  >
-                    {isFullscreen ? 'Sair da Tela Cheia' : 'Modo Tela Cheia'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setVoiceOn(Narrator.setVoiceEnabled(!Narrator.isVoiceEnabled()))}
-                    className="min-h-[44px] px-4 rounded-xl border border-white/15 bg-slate-900 text-xs font-bold text-slate-200 cursor-pointer"
-                  >
-                    Narração: {voiceOn ? 'Ligada' : 'Desligada'}
-                  </button>
-                </div>
+            <div className="space-y-4 text-left">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTouchControls((v) => !v)}
+                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold cursor-pointer ${
+                    showTouchControls
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                      : 'bg-slate-900 border-white/15 text-slate-300'
+                  }`}
+                >
+                  Controles Touch na Tela: {showTouchControls ? 'Ligado' : 'Desligado'}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="min-h-[44px] px-4 rounded-xl border border-white/15 bg-slate-900 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  {isFullscreen ? 'Sair da Tela Cheia' : 'Modo Tela Cheia'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceOn(Narrator.setVoiceEnabled(!Narrator.isVoiceEnabled()))}
+                  className="min-h-[44px] px-4 rounded-xl border border-white/15 bg-slate-900 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  Narração: {voiceOn ? 'Ligada' : 'Desligada'}
+                </button>
+              </div>
 
-                <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2 text-xs text-slate-300">
-                  <div className="font-display font-extrabold text-white uppercase mb-1">Comandos da Partida</div>
-                  <div>
-                    <strong className="text-cyan-300">Mobile (Touch):</strong> Analógico esquerdo para mover/correr · Botões à direita para Chute, Passe, Enfiada, Cruzamento e Cortar
-                  </div>
-                  <div>
-                    <strong className="text-amber-400">Teclado:</strong> WASD/Setas Mover · Shift Trocar/Sprint · J Passe · H Enfiada · L Cruzamento · C/E Cortar · Espaço/K Chute/Carrinho
-                  </div>
+              <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2 text-xs text-slate-300">
+                <div className="font-display font-extrabold text-white uppercase mb-1">Comandos da Partida</div>
+                <div>
+                  <strong className="text-cyan-300">Mobile (Touch):</strong> Analógico esquerdo para mover/correr · Botões à direita para Chute, Passe, Enfiada, Cruzamento e Cortar
+                </div>
+                <div>
+                  <strong className="text-amber-400">Teclado:</strong> WASD/Setas Mover · Shift/Q Trocar/Sprint · J Passe · H Enfiada · L Cruzamento · C/E Cortar · Espaço/K Chute/Carrinho
                 </div>
               </div>
-            ) : (
-              <div className="space-y-4 text-left">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="bg-slate-900/70 border border-white/10 rounded-xl p-3 space-y-2">
-                    <div className="text-[11px] font-extrabold uppercase text-slate-400">Esquema Tático</div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {(['4-3-3', '4-4-2', '4-2-3-1', '3-5-2'] as FormationId[]).map((f) => (
-                        <button
-                          key={f}
-                          type="button"
-                          onClick={() => setFormation(f)}
-                          className={`min-h-[34px] rounded-lg border text-xs font-bold cursor-pointer ${
-                            formation === f
-                              ? 'bg-emerald-600 border-amber-400 text-white'
-                              : 'bg-slate-950 border-white/10 text-slate-300'
-                          }`}
-                        >
-                          {f}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-900/70 border border-white/10 rounded-xl p-3 space-y-2">
-                    <div className="text-[11px] font-extrabold uppercase text-slate-400">Mentalidade</div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(
-                        [
-                          ['retranca', 'Retranca'],
-                          ['equilibrado', 'Equilibrado'],
-                          ['pressao_alta', 'Pressão Alta']
-                        ] as const
-                      ).map(([mId, lbl]) => (
-                        <button
-                          key={mId}
-                          type="button"
-                          onClick={() => setMentality(mId)}
-                          className={`min-h-[34px] rounded-lg border text-[11px] font-bold cursor-pointer ${
-                            mentality === mId
-                              ? 'bg-emerald-600 border-amber-400 text-white'
-                              : 'bg-slate-950 border-white/10 text-slate-300'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/70 border border-white/10 rounded-xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase text-slate-300">
-                      Substituições ({subsUsed}/5 usadas)
-                    </span>
-                    <span className="text-[11px] text-amber-400">
-                      {selectedSubStarterIdx !== null
-                        ? 'Agora clique em um reserva abaixo para entrar'
-                        : 'Clique em um titular cansado para substituir'}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <div className="text-[10px] font-bold uppercase text-cyan-300">Em Campo</div>
-                      {squadSnapshot.map((pl) => (
-                        <button
-                          key={pl.slotIdx}
-                          type="button"
-                          disabled={pl.ejected || subsUsed >= 5}
-                          onClick={() => setSelectedSubStarterIdx(pl.slotIdx)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border flex items-center justify-between text-xs cursor-pointer disabled:opacity-45 ${
-                            selectedSubStarterIdx === pl.slotIdx
-                              ? 'bg-amber-400/20 border-amber-400 text-white'
-                              : 'bg-slate-950 border-white/10 text-slate-200'
-                          }`}
-                        >
-                          <span className="font-bold truncate">
-                            #{pl.num} {pl.name} ({pl.role}) {pl.yellowCards > 0 ? '🟨' : ''} {pl.ejected ? '🟥' : ''}
-                          </span>
-                          <span
-                            className={`font-mono text-[11px] font-bold ${
-                              pl.stamina < 45 ? 'text-rose-400' : pl.stamina < 70 ? 'text-amber-400' : 'text-emerald-400'
-                            }`}
-                          >
-                            {pl.stamina}%
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="text-[10px] font-bold uppercase text-emerald-300">Banco de Reservas</div>
-                      {benchList.map((b, bi) => (
-                        <button
-                          key={b.num + b.name + bi}
-                          type="button"
-                          disabled={selectedSubStarterIdx === null || subsUsed >= 5}
-                          onClick={() => handleSubstitute(bi)}
-                          className="w-full px-2.5 py-1.5 rounded-lg border bg-slate-950 border-white/10 hover:border-emerald-400 disabled:opacity-40 flex items-center justify-between text-xs text-slate-200 cursor-pointer"
-                        >
-                          <span className="font-bold truncate">
-                            #{b.num} {b.name} ({b.role})
-                          </span>
-                          <span className="font-mono text-[11px] text-amber-400">OVR {b.ovr}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
+            </div>
 
             <div className="flex flex-wrap justify-end gap-2.5 pt-2 border-t border-white/10">
               <button
@@ -4305,6 +4377,28 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           </div>
         </div>
       )}
+
+      <TeamManagementModal
+        open={paused && pauseTab === 'squad'}
+        team={config.homeTeam}
+        useAway={config.homeUseAway}
+        starters={squadSnapshot.length === 5 ? squadSnapshot : config.homeTeam.players}
+        bench={benchList}
+        formation={formation}
+        mentality={mentality}
+        subsUsed={subsUsed}
+        maxSubs={5}
+        captainIdx={captainIdx}
+        onChangeFormation={setFormation}
+        onChangeMentality={setMentality}
+        onSwapStarterWithBench={(starterIdx, benchIdx) => {
+          const targetSlot = squadSnapshot[starterIdx]?.slotIdx ?? starterIdx;
+          handleSubstitute(targetSlot, benchIdx);
+        }}
+        onChangeCaptain={setCaptainIdx}
+        onClose={() => setPauseTab('menu')}
+        confirmLabel="Voltar à Pausa"
+      />
     </div>
   );
 };

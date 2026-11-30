@@ -3,6 +3,7 @@
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private lastKickAt = 0;
 
   private ensure(): AudioContext | null {
     if (this.muted) return null;
@@ -25,16 +26,20 @@ class SoundEngine {
     return buf;
   }
 
-  playWhistle(type: 'kickoff' | 'foul' | 'goal' | 'fulltime' = 'kickoff') {
+  playWhistle(type: 'kickoff' | 'foul' | 'goal' | 'halftime' | 'fulltime' = 'kickoff') {
     const c = this.ensure();
     if (!c) return;
     const now = c.currentTime;
-    const blasts = type === 'fulltime' ? [0, 0.24, 0.48] : [0];
-    const baseDur = type === 'fulltime' ? 0.16 : type === 'kickoff' ? 0.34 : 0.22;
+    const blasts =
+      type === 'fulltime' ? [0, 0.24, 0.48] : type === 'halftime' ? [0, 0.22] : [0];
+    const baseDur = type === 'fulltime' ? 0.16 : type === 'halftime' ? 0.17 : type === 'kickoff' ? 0.34 : 0.22;
 
     blasts.forEach((offset, idx) => {
       const t = now + offset;
-      const d = type === 'fulltime' && idx === 2 ? 0.42 : baseDur;
+      const d =
+        (type === 'fulltime' && idx === 2) || (type === 'halftime' && idx === 1)
+          ? 0.38
+          : baseDur;
       const osc1 = c.createOscillator();
       const osc2 = c.createOscillator();
       const lfo = c.createOscillator();
@@ -69,7 +74,31 @@ class SoundEngine {
     });
   }
 
+  playPass(isLofted = false) {
+    const nowMs = performance.now();
+    if (nowMs - this.lastKickAt < 35) return;
+    this.lastKickAt = nowMs;
+    const c = this.ensure();
+    if (!c) return;
+    const t = c.currentTime;
+
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isLofted ? 155 : 138, t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + (isLofted ? 0.095 : 0.07));
+    gain.gain.setValueAtTime(isLofted ? 0.18 : 0.14, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + (isLofted ? 0.1 : 0.075));
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start(t);
+    osc.stop(t + 0.12);
+  }
+
   playKick(power = 0.4) {
+    const nowMs = performance.now();
+    if (nowMs - this.lastKickAt < 35) return;
+    this.lastKickAt = nowMs;
     const c = this.ensure();
     if (!c) return;
     const t = c.currentTime;
@@ -98,6 +127,27 @@ class SoundEngine {
     src.connect(filt);
     filt.connect(ng);
     ng.connect(c.destination);
+    src.start(t);
+  }
+
+  playNetSwish() {
+    const c = this.ensure();
+    if (!c) return;
+    const t = c.currentTime;
+    const src = c.createBufferSource();
+    src.buffer = this.createNoiseBuffer(c, 0.28);
+    const filt = c.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(2200, t);
+    filt.frequency.exponentialRampToValueAtTime(750, t + 0.24);
+    filt.Q.setValueAtTime(1.1, t);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.01, t);
+    g.gain.linearRampToValueAtTime(0.18, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(c.destination);
     src.start(t);
   }
 
