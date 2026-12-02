@@ -515,9 +515,13 @@ export const OnlineView: React.FC<Props> = ({
           favoriteTeamId: favTeamId
         })
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Não foi possível entrar no modo online.');
+      const isJson = res.headers.get('content-type')?.includes('application/json');
+      const data = isJson ? await res.json() : null;
+      if (!res.ok || !data?.player) {
+        setErrorMsg(
+          data?.error ||
+            'Servidor online (/api) indisponível neste endereço. Acesse pela URL oficial do app.'
+        );
       } else {
         onSessionChange({ token, player: data.player });
         setNickname(data.player.nickname);
@@ -527,22 +531,31 @@ export const OnlineView: React.FC<Props> = ({
       }
     } catch (err: any) {
       const code = err?.code || '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const inIframe = typeof window !== 'undefined' && window.self !== window.top;
       if (
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment' ||
         code === 'auth/cancelled-popup-request'
       ) {
-        try {
-          await signInWithRedirect(auth, googleAuthProvider);
-          return;
-        } catch {
-          setErrorMsg('Não foi possível abrir o login Google neste navegador.');
+        if (inIframe) {
+          setErrorMsg('Popup bloqueado pelo navegador. Libere popups para este site e tente novamente.');
+        } else {
+          try {
+            await signInWithRedirect(auth, googleAuthProvider);
+            return;
+          } catch {
+            setErrorMsg('Não foi possível abrir o login Google neste navegador.');
+          }
         }
       } else if (code === 'auth/popup-closed-by-user') {
         setErrorMsg('Login cancelado.');
       } else if (code === 'auth/unauthorized-domain') {
-        setErrorMsg('Domínio não autorizado no login Google.');
+        setErrorMsg(
+          `Domínio "${host}" não autorizado no login Google. Use a URL oficial do app ou adicione "${host}" em Firebase Console > Authentication > Settings > Authorized domains.`
+        );
       } else {
+        console.error('Google Sign-In failed:', code, err?.message);
         setErrorMsg('Não foi possível conectar com sua conta Google agora.');
       }
     } finally {
