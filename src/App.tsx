@@ -17,7 +17,6 @@ import {
   MentalityId,
   PlayerSpec,
   TeamSpec,
-  TrainingChallengeId,
   WeatherId
 } from './types';
 
@@ -230,9 +229,8 @@ export default function App() {
     }
   }, []);
 
-  // Quick Match / 2P / Training state
-  const [quickMode, setQuickMode] = useState<'quick' | 'two_player' | 'training'>('quick');
-  const [trainingChallenge, setTrainingChallenge] = useState<TrainingChallengeId>('free');
+  // Quick Match / 2P state
+  const [quickMode, setQuickMode] = useState<'quick' | 'two_player'>('quick');
   const [difficulty, setDifficulty] = useState<DifficultyId>('amador');
   const [weather, setWeather] = useState<WeatherId>('night');
   const [formation, setFormation] = useState<FormationId>('4-3-3');
@@ -366,7 +364,6 @@ export default function App() {
 
   const quickLaunchConfig = (): MatchConfig => ({
     mode: quickMode,
-    trainingChallenge: quickMode === 'training' ? trainingChallenge : undefined,
     homeTeam,
     awayTeam,
     homeUseAway: homeKitReserve,
@@ -632,26 +629,6 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             AudioFX.playSelectBeep(true);
-                            setQuickMode('training');
-                            setScreen('QUICK');
-                          }}
-                          className="flex-1 px-5 py-4 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-emerald-400 transition">
-                              Arena de Treino
-                            </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              Treino livre, cobrança de faltas, pênaltis e cruzamento/voleio
-                            </div>
-                          </div>
-                          <span className="text-sm font-black text-slate-300 shrink-0">→</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(true);
                             setQuickMode('two_player');
                             setScreen('QUICK');
                           }}
@@ -704,15 +681,6 @@ export default function App() {
                           sub: 'Séries A/B/C/D, Ligas Europeias e Copa do Mundo',
                           tag: 'COPAS',
                           onClick: () => setScreen('TOURNAMENT')
-                        },
-                        {
-                          title: 'Arena de Treino',
-                          sub: 'Treino livre, faltas com alvos, pênaltis e cruzamentos',
-                          tag: '4 DESAFIOS',
-                          onClick: () => {
-                            setQuickMode('training');
-                            setScreen('QUICK');
-                          }
                         },
                         {
                           title: 'Elenco Tático (5v5)',
@@ -917,7 +885,7 @@ export default function App() {
                         KO
                       </span>
                       <span className="font-display text-base sm:text-lg font-extrabold text-white">
-                        {quickMode === 'training' ? 'Arena de Treino' : 'Partida Clássica'}
+                        Partida Clássica
                       </span>
                       <span className="text-white/30">|</span>
                       <span className="text-xs sm:text-sm font-semibold text-emerald-300">
@@ -926,7 +894,7 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {(['quick', 'two_player', 'training'] as const).map((m) => (
+                      {(['quick', 'two_player'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"
@@ -940,7 +908,7 @@ export default function App() {
                               : 'bg-slate-900/80 text-slate-300 hover:text-white border border-white/10'
                           }`}
                         >
-                          {m === 'quick' ? '1 Jogador' : m === 'two_player' ? '2P Local' : 'Treino'}
+                          {m === 'quick' ? '1 Jogador' : '2P Local'}
                         </button>
                       ))}
                       <button
@@ -1064,58 +1032,27 @@ export default function App() {
                     {/* CENTER: Match Options, 5v5 Team Management & Kickoff */}
                     <div className="lg:col-span-4 flex flex-col justify-between gap-3 bg-slate-900/50 border border-white/10 rounded-2xl p-4">
                       <div className="space-y-3">
-                        {quickMode === 'training' ? (
-                          <div className="space-y-1.5">
-                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300 text-center">
-                              Modo da Arena de Treino
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              {(
-                                [
-                                  ['free', 'Treino Livre'],
-                                  ['free_kicks', 'Faltas'],
-                                  ['penalties', 'Pênaltis'],
-                                  ['finishing_cross', 'Cruzamentos']
-                                ] as const
-                              ).map(([cId, cLbl]) => (
-                                <button
-                                  key={cId}
-                                  type="button"
-                                  onClick={() => setTrainingChallenge(cId)}
-                                  className={`min-h-[36px] px-2 rounded-lg border text-xs font-bold cursor-pointer ${
-                                    trainingChallenge === cId
-                                      ? 'bg-emerald-500 text-slate-950 border-white'
-                                      : 'bg-slate-950/80 text-slate-300 border-white/10'
-                                  }`}
-                                >
-                                  {cLbl}
-                                </button>
-                              ))}
-                            </div>
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 text-center">
+                            Dificuldade
                           </div>
-                        ) : (
-                          <div className="space-y-1.5">
-                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 text-center">
-                              Dificuldade
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              {(Object.keys(DIFFICULTIES) as DifficultyId[]).map((d) => (
-                                <button
-                                  key={d}
-                                  type="button"
-                                  onClick={() => setDifficulty(d)}
-                                  className={`min-h-[34px] px-2 rounded-lg border text-xs font-bold cursor-pointer ${
-                                    difficulty === d
-                                      ? 'bg-emerald-500 text-slate-950 border-white'
-                                      : 'bg-slate-950/80 text-slate-300 border-white/10'
-                                  }`}
-                                >
-                                  {DIFFICULTIES[d].label}
-                                </button>
-                              ))}
-                            </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(Object.keys(DIFFICULTIES) as DifficultyId[]).map((d) => (
+                              <button
+                                key={d}
+                                type="button"
+                                onClick={() => setDifficulty(d)}
+                                className={`min-h-[34px] px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                                  difficulty === d
+                                    ? 'bg-emerald-500 text-slate-950 border-white'
+                                    : 'bg-slate-950/80 text-slate-300 border-white/10'
+                                }`}
+                              >
+                                {DIFFICULTIES[d].label}
+                              </button>
+                            ))}
                           </div>
-                        )}
+                        </div>
 
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
@@ -1215,7 +1152,7 @@ export default function App() {
                           onClick={() => launchMatch(quickLaunchConfig(), 'QUICK')}
                           className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-400 to-emerald-500 hover:from-emerald-300 hover:to-emerald-400 text-sm font-black uppercase tracking-wider text-slate-950 shadow-xl cursor-pointer transition"
                         >
-                          {quickMode === 'training' ? 'Entrar na Arena →' : 'Iniciar Partida →'}
+                          Iniciar Partida →
                         </button>
                       </div>
                     </div>

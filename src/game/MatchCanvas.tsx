@@ -267,7 +267,7 @@ export const MatchCanvas: React.FC<Props> = ({
   const [isReplay, setIsReplay] = useState(false);
   const isOnlineMode = config.mode === 'online_host' || config.mode === 'online_guest';
   const isCareerMode = config.mode === 'career_player' || config.mode === 'career_manager';
-  const [isPreMatch, setIsPreMatch] = useState(config.mode !== 'training' && !isOnlineMode && !isCareerMode);
+  const [isPreMatch, setIsPreMatch] = useState(!isOnlineMode && !isCareerMode);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return Boolean(window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
@@ -315,24 +315,13 @@ export const MatchCanvas: React.FC<Props> = ({
     setPieceHint: ''
   });
 
-  const [trainingMode, setTrainingMode] = useState<'free' | 'free_kicks' | 'penalties' | 'finishing_cross'>(
-    config.trainingChallenge || 'free'
-  );
-  const [trainingHud, setTrainingHud] = useState({
-    points: 0,
-    streak: 0,
-    attempts: 0,
-    goals: 0,
-    penHistory: [] as ('goal' | 'miss')[]
-  });
-
   const containerRef = useRef<HTMLDivElement | null>(null);
   const touchInputRef = useRef<TouchInputState>(createEmptyTouchInput());
   const pausedRef = useRef(false);
   const finishedRef = useRef(false);
   const skipReplayRef = useRef(false);
   const skipPreMatchRef = useRef(false);
-  const trainingModeRef = useRef(trainingMode);
+  const trainingModeRef = useRef<'free' | 'free_kicks' | 'penalties' | 'finishing_cross'>('free');
   const resetTrainingRef = useRef(false);
   const formationRef = useRef<FormationId>(formation);
   const mentalityRef = useRef<MentalityId>(mentality);
@@ -343,10 +332,6 @@ export const MatchCanvas: React.FC<Props> = ({
   useEffect(() => {
     onFinishRef.current = onFinish;
   }, [onFinish]);
-
-  useEffect(() => {
-    trainingModeRef.current = trainingMode;
-  }, [trainingMode]);
 
   useEffect(() => {
     benchListRef.current = benchList;
@@ -414,7 +399,7 @@ export const MatchCanvas: React.FC<Props> = ({
     const turfPattern = createTurfPattern(ctx);
     const diff = DIFFICULTIES[config.difficulty] || DIFFICULTIES.amador;
     const matchDuration = config.matchDurationSec || 90;
-    const isTraining = config.mode === 'training';
+    const isTraining = false;
     const isTwoPlayer = config.mode === 'two_player';
     const isOnlineHost = config.mode === 'online_host';
     const isOnlineGuest = config.mode === 'online_guest';
@@ -3947,16 +3932,6 @@ export const MatchCanvas: React.FC<Props> = ({
           setPieceHint: hint
         });
 
-        if (isTraining) {
-          setTrainingHud({
-            points: g.training.points,
-            streak: g.training.streak,
-            attempts: g.training.attempts,
-            goals: g.training.goals,
-            penHistory: [...g.training.penHistory]
-          });
-        }
-
         setSquadSnapshot(
           g.players
             .filter((p) => p.side === 'home')
@@ -4030,69 +4005,6 @@ export const MatchCanvas: React.FC<Props> = ({
                 {hudState.setPieceHint}
               </div>
             )}
-
-            {/* Interactive Training Arena Challenge Selector */}
-            {config.mode === 'training' && (
-              <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-slate-950/92 border-2 border-slate-900 rounded-xl p-1.5 shadow-xl">
-                {(
-                  [
-                    ['free', 'Livre'],
-                    ['free_kicks', 'Faltas'],
-                    ['penalties', 'Pênaltis'],
-                    ['finishing_cross', 'Cruzamentos']
-                  ] as const
-                ).map(([tId, tLabel]) => (
-                  <button
-                    key={tId}
-                    type="button"
-                    onClick={() => {
-                      setTrainingMode(tId);
-                      trainingModeRef.current = tId;
-                      resetTrainingRef.current = true;
-                    }}
-                    className={`min-h-[28px] px-2 rounded-lg text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
-                      trainingMode === tId
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    {tLabel}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetTrainingRef.current = true;
-                  }}
-                  className="min-h-[28px] px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Reiniciar
-                </button>
-                {trainingMode !== 'free' && (
-                  <div className="flex items-center gap-2 px-1.5 text-[10px] font-mono font-bold text-slate-200 tabular-nums border-l border-white/15">
-                    <span className="text-amber-300">{trainingHud.points} pts</span>
-                    <span>{trainingHud.streak}x</span>
-                    {trainingMode === 'penalties' ? (
-                      <span className="flex items-center gap-1">
-                        {Array.from({ length: 5 }).map((_, i) => {
-                          const res = trainingHud.penHistory[i];
-                          return (
-                            <span
-                              key={i}
-                              className={`w-2 h-2 rounded-full inline-block ${
-                                res === 'goal' ? 'bg-emerald-400' : res === 'miss' ? 'bg-rose-500' : 'bg-slate-700'
-                              }`}
-                            />
-                          );
-                        })}
-                      </span>
-                    ) : (
-                      <span>{trainingHud.goals}/{trainingHud.attempts}</span>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {/* Top-Center 16-Bit Pixel Broadcast Scoreboard */}
@@ -4133,7 +4045,7 @@ export const MatchCanvas: React.FC<Props> = ({
               </div>
             ) : (
               <div className="hidden xl:block text-[10px] font-bold text-slate-200 bg-slate-950/85 border-2 border-slate-900 rounded-lg px-2.5 py-1">
-                {config.mode === 'training' ? 'Treino' : `${DIFFICULTIES[config.difficulty].label} · ${WEATHER_LABELS[weather]}`}
+                {`${DIFFICULTIES[config.difficulty].label} · ${WEATHER_LABELS[weather]}`}
               </div>
             )}
             {isReplay && (
