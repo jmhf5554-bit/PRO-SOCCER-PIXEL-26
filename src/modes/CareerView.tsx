@@ -257,13 +257,108 @@ function initTable(teams: TeamSpec[]) {
   return rec;
 }
 
+function sanitizeManagerSave(raw: unknown): ManagerSave | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<ManagerSave>;
+  const club = TEAMS.find((t) => t.id === r.teamId);
+  if (!club) return null;
+  const leagueId = r.leagueId || club.leagueId || 'brasileirao';
+  const leagueClubs = TEAMS.filter((t) => t.leagueId === leagueId);
+  const pool = leagueClubs.length >= 2 ? leagueClubs : TEAMS.filter((t) => t.leagueId === club.leagueId);
+  const validSquad =
+    Array.isArray(r.squad) && r.squad.length >= 5
+      ? r.squad.slice(0, 5).map((p, idx) => ({
+          ...club.players[Math.min(idx, club.players.length - 1)],
+          ...p,
+          fatigue: Number.isFinite(p?.fatigue) ? p.fatigue : 8,
+          injuredRounds: Number.isFinite(p?.injuredRounds) ? p.injuredRounds : 0,
+          salary: Number.isFinite(p?.salary) ? p.salary : calcPlayerSalary(p?.ovr || club.ovr),
+          value: Number.isFinite(p?.value) ? p.value : calcPlayerPrice(p?.ovr || club.ovr),
+          goals: Number.isFinite(p?.goals) ? p.goals : 0
+        }))
+      : club.players.map((p) => toCareerPlayer(p, 8));
+  const validBench =
+    Array.isArray(r.bench) && r.bench.length > 0
+      ? r.bench.map((b) => toCareerPlayer(b, Number.isFinite(b?.fatigue) ? b.fatigue : 4))
+      : getTeamBench(club).map((p) => toCareerPlayer(p, 4));
+  const schedule =
+    Array.isArray(r.schedule) && r.schedule.length > 0 ? r.schedule : buildLeagueSchedule(pool);
+  const points = r.points && typeof r.points === 'object' ? r.points : initTable(pool);
+  const formation: FormationId =
+    r.formation && ['4-3-3', '4-4-2', '4-2-3-1', '3-5-2'].includes(r.formation) ? r.formation : '4-3-3';
+  const difficulty: DifficultyId =
+    r.difficulty && r.difficulty in DIFFICULTIES ? r.difficulty : 'amador';
+
+  return {
+    leagueId,
+    teamId: club.id,
+    difficulty,
+    round: Math.max(0, Number(r.round || 0)),
+    season: Math.max(1, Number(r.season || 1)),
+    budget: Number.isFinite(r.budget) ? Number(r.budget) : calcClubInitialBudget(club),
+    morale: Number.isFinite(r.morale) ? Number(r.morale) : 84,
+    tactic: r.tactic || 'equilibrado',
+    formation,
+    squad: validSquad,
+    bench: validBench,
+    points,
+    schedule,
+    scorers: r.scorers && typeof r.scorers === 'object' ? r.scorers : {}
+  };
+}
+
+function sanitizePlayerSave(raw: unknown): PlayerSave | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<PlayerSave>;
+  const club = TEAMS.find((t) => t.id === r.clubId);
+  if (!club || !r.custom || typeof r.custom !== 'object') return null;
+  const leagueId = r.leagueId || club.leagueId || 'br_d';
+  const leagueClubs = TEAMS.filter((t) => t.leagueId === leagueId);
+  const pool = leagueClubs.length >= 2 ? leagueClubs : TEAMS.filter((t) => t.leagueId === club.leagueId);
+  const schedule =
+    Array.isArray(r.schedule) && r.schedule.length > 0 ? r.schedule : buildLeagueSchedule(pool);
+  const points = r.points && typeof r.points === 'object' ? r.points : initTable(pool);
+  const difficulty: DifficultyId =
+    r.difficulty && r.difficulty in DIFFICULTIES ? r.difficulty : 'amador';
+
+  return {
+    leagueId,
+    clubId: club.id,
+    difficulty,
+    round: Math.max(0, Number(r.round || 0)),
+    season: Math.max(1, Number(r.season || 1)),
+    xp: Number.isFinite(r.xp) ? Number(r.xp) : 150,
+    goals: Number.isFinite(r.goals) ? Number(r.goals) : 0,
+    assists: Number.isFinite(r.assists) ? Number(r.assists) : 0,
+    salary: Number.isFinite(r.salary) ? Number(r.salary) : calcPlayerSalary(club.ovr),
+    ratings: Array.isArray(r.ratings) ? r.ratings : [],
+    tactic: r.tactic || 'equilibrado',
+    custom: {
+      ...r.custom,
+      ovr: Number.isFinite(r.custom.ovr) ? r.custom.ovr : 58,
+      num: Number.isFinite(r.custom.num) ? r.custom.num : 10,
+      name: r.custom.name || 'Craque'
+    },
+    points,
+    schedule
+  };
+}
+
 interface Props {
   defaultDifficulty?: DifficultyId;
   onStartMatch: (cfg: MatchConfig, onComplete: (res: MatchResult) => void) => void;
   onBack: () => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
-export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onStartMatch, onBack }) => {
+export const CareerView: React.FC<Props> = ({
+  defaultDifficulty = 'amador',
+  onStartMatch,
+  onBack,
+  isFullscreen = false,
+  onToggleFullscreen
+}) => {
   const clubLeagues = useMemo(() => LEAGUES.filter((l) => !l.isNational), []);
   const transferClubs = useMemo(() => TEAMS.filter((t) => t.leagueId !== 'selecoes'), []);
 
@@ -271,7 +366,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
   const [managerSave, setManagerSave] = useState<ManagerSave | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_MANAGER_KEY);
-      return raw ? JSON.parse(raw) : null;
+      return raw ? sanitizeManagerSave(JSON.parse(raw)) : null;
     } catch {
       return null;
     }
@@ -279,7 +374,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
   const [playerSave, setPlayerSave] = useState<PlayerSave | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_PLAYER_KEY);
-      return raw ? JSON.parse(raw) : null;
+      return raw ? sanitizePlayerSave(JSON.parse(raw)) : null;
     } catch {
       return null;
     }
@@ -344,6 +439,46 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
   useEffect(() => {
     if (playerSave) localStorage.setItem(STORAGE_PLAYER_KEY, JSON.stringify(playerSave));
   }, [playerSave]);
+
+  const activeMgrClubId = managerSave?.teamId || '';
+  const activeMgrBudget = managerSave?.budget || 0;
+  const activeMgrOwnedNames = useMemo(() => {
+    if (!managerSave) return new Set<string>();
+    return new Set([...managerSave.squad, ...managerSave.bench].map((s) => s.name));
+  }, [managerSave?.squad, managerSave?.bench]);
+
+  const memoizedMarketPool = useMemo<MarketCandidate[]>(() => {
+    if (careerKind !== 'manager' || hubTab !== 'market' || !managerSave) return [];
+    const q = marketQuery.trim().toLowerCase();
+    return [
+      ...MARKET_STARS,
+      ...TEAMS.filter((t) => t.id !== activeMgrClubId && t.leagueId !== 'selecoes').flatMap((t) =>
+        t.players
+          .filter((p) => p.role !== 'GOL')
+          .map((p) => ({
+            id: `${t.id}_${p.num}_${p.name}`,
+            name: p.name,
+            originClub: t.name,
+            role: p.role,
+            ovr: p.ovr,
+            price: calcPlayerPrice(p.ovr),
+            wageDemand: calcPlayerSalary(p.ovr),
+            skin: p.skin,
+            hair: p.hair,
+            hairColor: p.hairColor,
+            boots: p.boots,
+            beard: p.beard
+          }))
+      )
+    ]
+      .filter((cand) => {
+        if (activeMgrOwnedNames.has(cand.name)) return false;
+        const matchesRole = marketRoleFilter === 'ALL' || cand.role === marketRoleFilter;
+        const matchesQ = !q || cand.name.toLowerCase().includes(q) || cand.originClub.toLowerCase().includes(q);
+        return matchesRole && matchesQ;
+      })
+      .sort((a, b) => Math.abs(a.price - activeMgrBudget * 0.65) - Math.abs(b.price - activeMgrBudget * 0.65));
+  }, [careerKind, hubTab, activeMgrClubId, activeMgrBudget, activeMgrOwnedNames, marketRoleFilter, marketQuery, managerSave]);
 
   const startManagerCareer = () => {
     const club = setupLeagueClubs.find((t) => t.id === setupClubId) || setupLeagueClubs[0];
@@ -608,20 +743,32 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     const customPreview: PlayerSpec = buildCustomProspect(58);
 
     return (
-      <div className="w-full max-w-5xl mx-auto bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
-          <div>
-            <h2 className="font-display text-2xl font-black text-amber-400 tracking-tight uppercase">Modo Carreira</h2>
-            <p className="text-xs text-slate-400">Gerencie elenco, salários e contratações como Treinador ou evolua seu próprio Craque</p>
+      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+        <div className="w-full max-w-7xl mx-auto space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <h2 className="font-display text-2xl sm:text-3xl font-black text-amber-400 tracking-tight uppercase">Modo Carreira</h2>
+              <p className="text-xs sm:text-sm text-slate-400">Gerencie elenco, salários e contratações como Treinador ou evolua seu próprio Craque</p>
+            </div>
+            <div className="flex items-center gap-2">
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onBack}
+                className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Voltar
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onBack}
-            className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Voltar
-          </button>
-        </div>
 
         {(managerSave || playerSave) && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -836,6 +983,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
           onClose={() => setCrestPickerOpen(false)}
         />
       </div>
+      </div>
     );
   }
 
@@ -849,24 +997,36 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     const lineUp = userTryoutTeam.players.map((pl, idx) => (idx === slotIdx ? customProspect : pl));
 
     return (
-      <div className="w-full max-w-4xl mx-auto bg-slate-950/95 backdrop-blur-xl border border-white/15 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
-          <div>
-            <h2 className="font-display text-xl sm:text-2xl font-black text-amber-400 tracking-tight uppercase">
-              Peneira de Avaliação · Base Brasileira
-            </h2>
-            <p className="text-xs text-slate-400">
-              Olheiros da Série C e da Série D estão na arquibancada observando você em campo
-            </p>
+      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+        <div className="w-full max-w-6xl mx-auto space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <h2 className="font-display text-xl sm:text-3xl font-black text-amber-400 tracking-tight uppercase">
+                Peneira de Avaliação · Base Brasileira
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-400">
+                Olheiros da Série C e da Série D estão na arquibancada observando você em campo
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCareerKind('select')}
+                className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Editar Jogador
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setCareerKind('select')}
-            className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white cursor-pointer"
-          >
-            Editar Jogador
-          </button>
-        </div>
 
         {/* Olheiro Dialogue Box */}
         <div className="bg-slate-900/90 border border-amber-400/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
@@ -993,6 +1153,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             </div>
           </div>
         </div>
+        </div>
       </div>
     );
   }
@@ -1005,24 +1166,36 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     const { result, scoutComment, offers, prospectPlayer, tier } = peneiraOutcome;
 
     return (
-      <div className="w-full max-w-4xl mx-auto bg-slate-950/95 backdrop-blur-xl border border-white/15 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
-          <div>
-            <h2 className="font-display text-xl sm:text-2xl font-black text-amber-400 uppercase">
-              Resultado da Peneira
-            </h2>
-            <p className="text-xs text-slate-400 tabular-nums">
-              {userTryoutTeam.name} {result.homeScore} x {result.awayScore} {oppTryoutTeam.name} · Sua Nota: <strong className="text-white">{result.playerRating}</strong> · Gols: {result.userGoals} · Assistências: {result.userAssists}
-            </p>
+      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+        <div className="w-full max-w-6xl mx-auto space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <h2 className="font-display text-xl sm:text-3xl font-black text-amber-400 uppercase">
+                Resultado da Peneira
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-400 tabular-nums">
+                {userTryoutTeam.name} {result.homeScore} x {result.awayScore} {oppTryoutTeam.name} · Sua Nota: <strong className="text-white">{result.playerRating}</strong> · Gols: {result.userGoals} · Assistências: {result.userAssists}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={enterPeneira}
+                className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Refazer Peneira
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={enterPeneira}
-            className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-amber-300 cursor-pointer"
-          >
-            Refazer Peneira
-          </button>
-        </div>
 
         {/* Scout Evaluation Speech */}
         <div
@@ -1100,11 +1273,14 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               : undefined
           }
           confirmLabel="Iniciar Carreira no Clube →"
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={onToggleFullscreen}
           onConfirm={() => {
             if (!signingCeremony) return;
             finalizeSignedClub(signingCeremony.club, signingCeremony.player, signingCeremony.salary);
           }}
         />
+        </div>
       </div>
     );
   }
@@ -1125,10 +1301,12 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       bench: managerSave.bench
     };
     const seasonFinished = managerSave.round >= managerSave.schedule.length;
-    const nextFx = !seasonFinished
-      ? managerSave.schedule[managerSave.round].find((f) => f.homeId === club.id || f.awayId === club.id)
+    const roundSchedule = !seasonFinished ? managerSave.schedule[managerSave.round] || [] : [];
+    const nextFx = roundSchedule.find((f) => f.homeId === club.id || f.awayId === club.id) || null;
+    const nextOppId = nextFx ? (nextFx.homeId === club.id ? nextFx.awayId : nextFx.homeId) : null;
+    const nextOpp = nextOppId
+      ? mgrLeagueClubs.find((t) => t.id === nextOppId) || TEAMS.find((t) => t.id === nextOppId) || null
       : null;
-    const nextOpp = nextFx ? mgrLeagueClubs.find((t) => t.id === (nextFx.homeId === club.id ? nextFx.awayId : nextFx.homeId)) : null;
 
     const sortedTable = Object.entries(managerSave.points)
       .map(([id, st]) => {
@@ -1142,38 +1320,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     const injuredCount = [...managerSave.squad, ...managerSave.bench].filter((p) => p.injuredRounds > 0).length;
 
     const econ = calcClubEconomy(club);
-
-    const marketPool: MarketCandidate[] = [
-      ...MARKET_STARS,
-      ...TEAMS.filter((t) => t.id !== club.id && t.leagueId !== 'selecoes')
-        .flatMap((t) =>
-          t.players
-            .filter((p) => p.role !== 'GOL')
-            .map((p) => ({
-              id: `${t.id}_${p.num}_${p.name}`,
-              name: p.name,
-              originClub: t.name,
-              role: p.role,
-              ovr: p.ovr,
-              price: calcPlayerPrice(p.ovr),
-              wageDemand: calcPlayerSalary(p.ovr),
-              skin: p.skin,
-              hair: p.hair,
-              hairColor: p.hairColor,
-              boots: p.boots,
-              beard: p.beard
-            }))
-        )
-    ]
-      .filter((cand) => {
-        const alreadyOwned = [...managerSave.squad, ...managerSave.bench].some((s) => s.name === cand.name);
-        if (alreadyOwned) return false;
-        const matchesRole = marketRoleFilter === 'ALL' || cand.role === marketRoleFilter;
-        const q = marketQuery.trim().toLowerCase();
-        const matchesQ = !q || cand.name.toLowerCase().includes(q) || cand.originClub.toLowerCase().includes(q);
-        return matchesRole && matchesQ;
-      })
-      .sort((a, b) => Math.abs(a.price - managerSave.budget * 0.65) - Math.abs(b.price - managerSave.budget * 0.65));
+    const marketPool = memoizedMarketPool;
 
     const playManagerMatch = () => {
       if (!nextFx || !nextOpp) return;
@@ -1415,49 +1562,59 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       .slice(0, 8);
 
     return (
-      <div className="w-full max-w-6xl mx-auto bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-2xl p-5 space-y-4 shadow-2xl max-h-[94vh] overflow-y-auto">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
-          <div className="flex items-center gap-3">
-            <ClubCrest team={club} className="w-9 h-9" />
-            <div>
-              <h2 className="font-display text-lg font-black text-white tracking-tight">
-                Carreira Treinador · {club.name} <span className="text-amber-400">T{managerSave.season}</span>
-              </h2>
-              <p className="text-xs text-slate-400 tabular-nums">
-                Caixa: <strong className="text-emerald-400">R$ {managerSave.budget}M</strong> · Moral: {managerSave.morale}% · Fadiga Média: {avgFatigue}%{injuredCount > 0 ? ` · Lesionados: ${injuredCount}` : ''} · Posição: #{rank}
-              </p>
+      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+        <div className="w-full max-w-7xl mx-auto space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+            <div className="flex items-center gap-3">
+              <ClubCrest team={club} className="w-9 h-9" />
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-black text-white tracking-tight">
+                  Carreira Treinador · {club.name} <span className="text-amber-400">T{managerSave.season}</span>
+                </h2>
+                <p className="text-xs text-slate-400 tabular-nums">
+                  Caixa: <strong className="text-emerald-400">R$ {managerSave.budget}M</strong> · Moral: {managerSave.morale}% · Fadiga Média: {avgFatigue}%{injuredCount > 0 ? ` · Lesionados: ${injuredCount}` : ''} · Posição: #{rank}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['hub', 'Central'],
+                  ['squad', 'Elenco & Treino'],
+                  ['market', 'Mercado & Salários'],
+                  ['table', 'Tabela & Artilharia']
+                ] as const
+              ).map(([tId, tLbl]) => (
+                <button
+                  key={tId}
+                  type="button"
+                  onClick={() => setHubTab(tId)}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
+                    hubTab === tId ? 'bg-amber-400 text-slate-950' : 'bg-slate-900 text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  {tLbl}
+                </button>
+              ))}
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="min-h-[36px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCareerKind('select')}
+                className="min-h-[36px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sair
+              </button>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ['hub', 'Central'],
-                ['squad', 'Elenco & Treino'],
-                ['market', 'Mercado & Salários'],
-                ['table', 'Tabela & Artilharia']
-              ] as const
-            ).map(([tId, tLbl]) => (
-              <button
-                key={tId}
-                type="button"
-                onClick={() => setHubTab(tId)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
-                  hubTab === tId ? 'bg-amber-400 text-slate-950' : 'bg-slate-900 text-slate-200 hover:bg-slate-800'
-                }`}
-              >
-                {tLbl}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setCareerKind('select')}
-              className="min-h-[36px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Sair
-            </button>
-          </div>
-        </div>
 
         {statusNote && (
           <div className="bg-emerald-950/70 border border-emerald-500/40 rounded-xl px-3.5 py-2 text-xs font-semibold text-emerald-200 flex items-center justify-between gap-2">
@@ -1939,6 +2096,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             </div>
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -1950,12 +2108,12 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     const pLeagueClubs = TEAMS.filter((t) => t.leagueId === pLeagueId);
     const slotIdx = playerSave.custom.role === 'ZAG' ? 1 : playerSave.custom.role === 'MEI' ? 2 : 4;
     const seasonFinished = playerSave.round >= playerSave.schedule.length;
-    const activeScheduleClub = pLeagueClubs.some((t) => t.id === club.id) ? club.id : pLeagueClubs[0].id;
-    const nextFx = !seasonFinished
-      ? playerSave.schedule[playerSave.round].find((f) => f.homeId === activeScheduleClub || f.awayId === activeScheduleClub)
-      : null;
-    const nextOpp = nextFx
-      ? pLeagueClubs.find((t) => t.id === (nextFx.homeId === activeScheduleClub ? nextFx.awayId : nextFx.homeId))
+    const activeScheduleClub = pLeagueClubs.some((t) => t.id === club.id) ? club.id : pLeagueClubs[0]?.id || club.id;
+    const roundSchedule = !seasonFinished ? playerSave.schedule[playerSave.round] || [] : [];
+    const nextFx = roundSchedule.find((f) => f.homeId === activeScheduleClub || f.awayId === activeScheduleClub) || null;
+    const nextOppId = nextFx ? (nextFx.homeId === activeScheduleClub ? nextFx.awayId : nextFx.homeId) : null;
+    const nextOpp = nextOppId
+      ? pLeagueClubs.find((t) => t.id === nextOppId) || TEAMS.find((t) => t.id === nextOppId) || null
       : null;
 
     const avgRating = playerSave.ratings.length
@@ -2041,27 +2199,39 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       .slice(0, 4);
 
     return (
-      <div className="w-full max-w-5xl mx-auto bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-2xl p-5 space-y-4 shadow-2xl max-h-[94vh] overflow-y-auto">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
-          <div className="flex items-center gap-3">
-            <PlayerSpritePreview player={playerSave.custom} team={club} className="w-12 h-14" spriteScale={1.55} />
-            <div>
-              <h2 className="font-display text-lg font-black text-white">
-                #{playerSave.custom.num} {playerSave.custom.name} · {club.name}
-              </h2>
-              <p className="text-xs text-slate-400 tabular-nums">
-                OVR <strong className="text-amber-300">{playerSave.custom.ovr}</strong> · XP <strong className="text-emerald-400">{playerSave.xp}</strong> · Gols: {playerSave.goals} · Assist: {playerSave.assists} · Nota Média: {avgRating} · Salário: R${playerSave.salary}k/sem
-              </p>
+      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+        <div className="w-full max-w-7xl mx-auto space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+            <div className="flex items-center gap-3">
+              <PlayerSpritePreview player={playerSave.custom} team={club} className="w-12 h-14" spriteScale={1.55} />
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-black text-white">
+                  #{playerSave.custom.num} {playerSave.custom.name} · {club.name}
+                </h2>
+                <p className="text-xs text-slate-400 tabular-nums">
+                  OVR <strong className="text-amber-300">{playerSave.custom.ovr}</strong> · XP <strong className="text-emerald-400">{playerSave.xp}</strong> · Gols: {playerSave.goals} · Assist: {playerSave.assists} · Nota Média: {avgRating} · Salário: R${playerSave.salary}k/sem
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCareerKind('select')}
+                className="min-h-[38px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sair
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setCareerKind('select')}
-            className="min-h-[38px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white cursor-pointer"
-          >
-            Sair
-          </button>
-        </div>
 
         {lastMatchBanner && (
           <div
@@ -2221,6 +2391,8 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               : undefined
           }
           confirmLabel="Vestir a Camisa →"
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={onToggleFullscreen}
           onConfirm={() => {
             if (!signingCeremony) return;
             const targetClub = signingCeremony.club;
@@ -2243,6 +2415,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             setSigningCeremony(null);
           }}
         />
+        </div>
       </div>
     );
   }

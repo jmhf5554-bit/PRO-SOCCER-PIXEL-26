@@ -28,6 +28,8 @@ interface Props {
   config: MatchConfig;
   onFinish: (result: MatchResult) => void;
   onExit: () => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 interface PlayerEntity {
@@ -243,7 +245,13 @@ function createTurfPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null 
   return ctx.createPattern(tile, 'repeat');
 }
 
-export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
+export const MatchCanvas: React.FC<Props> = ({
+  config,
+  onFinish,
+  onExit,
+  isFullscreen: parentFullscreen,
+  onToggleFullscreen: parentToggleFullscreen
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const radarRef = useRef<HTMLCanvasElement | null>(null);
   const homeJerseyRef = useRef<HTMLCanvasElement | null>(null);
@@ -258,12 +266,16 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
   const [commentary, setCommentary] = useState('Escalações confirmadas! Vai começar o espetáculo!');
   const [isReplay, setIsReplay] = useState(false);
   const isOnlineMode = config.mode === 'online_host' || config.mode === 'online_guest';
-  const [isPreMatch, setIsPreMatch] = useState(config.mode !== 'training' && !isOnlineMode);
+  const isCareerMode = config.mode === 'career_player' || config.mode === 'career_manager';
+  const [isPreMatch, setIsPreMatch] = useState(config.mode !== 'training' && !isOnlineMode && !isCareerMode);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return Boolean(window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
   });
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [localFullscreen, setLocalFullscreen] = useState(() =>
+    typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
+  );
+  const isFullscreen = parentFullscreen ?? localFullscreen;
 
   const initialMentality: MentalityId =
     config.mentality ||
@@ -279,20 +291,25 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
   const [captainIdx, setCaptainIdx] = useState(4);
   const [squadSnapshot, setSquadSnapshot] = useState<(ManageablePlayer & { slotIdx: number })[]>([]);
 
+  const homeStar =
+    config.homeTeam.players[4] || config.homeTeam.players[config.homeTeam.players.length - 1] || config.homeTeam.players[0];
+  const awayStar =
+    config.awayTeam.players[4] || config.awayTeam.players[config.awayTeam.players.length - 1] || config.awayTeam.players[0];
+
   const [hudState, setHudState] = useState({
     homeScore: 0,
     awayScore: 0,
     clockText: '00:00',
-    p1Name: config.homeTeam.players[4].name,
-    p1Num: config.homeTeam.players[4].num,
-    p1Role: config.homeTeam.players[4].role,
+    p1Name: homeStar?.name || config.homeTeam.abbr,
+    p1Num: homeStar?.num || 10,
+    p1Role: homeStar?.role || 'ATA',
     p1Power: 0,
     p1Stamina: 100,
     p1HasBall: false,
     inSetPiece: false,
-    p2Name: config.awayTeam.players[4].name,
-    p2Num: config.awayTeam.players[4].num,
-    p2Role: config.awayTeam.players[4].role,
+    p2Name: awayStar?.name || config.awayTeam.abbr,
+    p2Num: awayStar?.num || 9,
+    p2Role: awayStar?.role || 'ATA',
     p2Power: 0,
     p2Stamina: 100,
     setPieceHint: ''
@@ -321,6 +338,11 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
   const mentalityRef = useRef<MentalityId>(mentality);
   const benchListRef = useRef<PlayerSpec[]>(initialBench);
   const pendingSubRef = useRef<{ starterIdx: number; benchIdx: number } | null>(null);
+  const onFinishRef = useRef(onFinish);
+
+  useEffect(() => {
+    onFinishRef.current = onFinish;
+  }, [onFinish]);
 
   useEffect(() => {
     trainingModeRef.current = trainingMode;
@@ -344,15 +366,20 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
   useEffect(() => {
     setMuted(AudioFX.isMuted());
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => setLocalFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
   const toggleFullscreen = async () => {
+    if (parentToggleFullscreen) {
+      parentToggleFullscreen();
+      return;
+    }
     try {
       if (!document.fullscreenElement) {
-        await containerRef.current?.requestFullscreen?.();
+        const target = document.documentElement || containerRef.current;
+        await target?.requestFullscreen?.();
         const orient = (window.screen as Screen & { orientation?: { lock?: (o: string) => Promise<void> } }).orientation;
         await orient?.lock?.('landscape').catch(() => {});
       } else {
@@ -377,14 +404,24 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
 
+    finishedRef.current = false;
+    skipPreMatchRef.current = false;
+    skipReplayRef.current = false;
+    pausedRef.current = false;
+    setPaused(false);
+    setIsReplay(false);
+
     const turfPattern = createTurfPattern(ctx);
-    const diff = DIFFICULTIES[config.difficulty];
+    const diff = DIFFICULTIES[config.difficulty] || DIFFICULTIES.amador;
     const matchDuration = config.matchDurationSec || 90;
     const isTraining = config.mode === 'training';
     const isTwoPlayer = config.mode === 'two_player';
     const isOnlineHost = config.mode === 'online_host';
     const isOnlineGuest = config.mode === 'online_guest';
     const isOnline = isOnlineHost || isOnlineGuest;
+    const isCareer = config.mode === 'career_player' || config.mode === 'career_manager';
+    const skipPreMatchScreen = isTraining || isOnline || isCareer;
+    setIsPreMatch(!skipPreMatchScreen);
     const hasHumanAway = isTwoPlayer || isOnlineHost;
     const lockedIdx = config.lockedPlayerSlot;
 
@@ -397,17 +434,21 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
     const buildTeam = (team: TeamSpec, side: 'home' | 'away', useAway: boolean): PlayerEntity[] => {
       const dir = side === 'home' ? 1 : -1;
-      const coords = side === 'home' ? FORMATION_COORDS[formationRef.current] : FORMATION_COORDS['4-3-3'];
+      const coords =
+        side === 'home'
+          ? FORMATION_COORDS[formationRef.current] || FORMATION_COORDS['4-3-3']
+          : FORMATION_COORDS['4-3-3'];
       const tacOff = side === 'home' ? getMentalityOffset(mentalityRef.current) : 0;
 
-      const list = team.players.map((p, idx) => {
+      const safePlayers = team.players && team.players.length > 0 ? team.players : [REFEREE_SPEC];
+      const list = safePlayers.map((p, idx) => {
         const spec = side === 'home' && idx === lockedIdx && config.customPlayer ? config.customPlayer : p;
-        const form = coords[idx] || coords[4];
-        const ovrBoost = (spec.ovr - 75) * 1.45;
-        const paceBoost = spec.pace ? (spec.pace - 75) * 0.95 : 0;
+        const form = coords[idx] || coords[coords.length - 1];
+        const ovrBoost = Math.max(-4, (spec.ovr - 75) * 0.22);
+        const paceBoost = spec.pace ? Math.max(-4, (spec.pace - 75) * 0.24) : 0;
         const baseSpeed = Math.max(
-          82,
-          (spec.role === 'ATA' ? 148 : spec.role === 'MEI' ? 142 : spec.role === 'ZAG' ? 136 : 124) +
+          134,
+          (spec.role === 'ATA' ? 152 : spec.role === 'MEI' ? 147 : spec.role === 'ZAG' ? 142 : 132) +
             ovrBoost +
             paceBoost
         );
@@ -452,7 +493,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
     };
 
     const g = {
-      state: (isTraining || isOnline ? 'PLAYING' : 'PRE_MATCH') as
+      state: (skipPreMatchScreen ? 'PLAYING' : 'PRE_MATCH') as
         | 'PRE_MATCH'
         | 'PLAYING'
         | 'SET_PIECE'
@@ -460,7 +501,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         | 'REPLAY'
         | 'RESTART_FREEZE'
         | 'ENDED',
-      preMatchTimer: isTraining || isOnline ? 0 : 2.9,
+      preMatchTimer: skipPreMatchScreen ? 0 : 2.9,
       homeScore: 0,
       awayScore: 0,
       homeShots: 0,
@@ -482,13 +523,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       lastScorer: null as PlayerEntity | null,
       celebrateVariant: 'siuuu' as CelebrateVariant,
       celebrationLabel: '',
-      bannerText: isTraining ? 'ARENA DE TREINO' : isOnline ? 'PARTIDA ONLINE' : 'TRANSMISSÃO AO VIVO',
+      bannerText: isTraining ? 'ARENA DE TREINO' : isOnline ? 'PARTIDA ONLINE' : isCareer ? 'BOLA ROLANDO!' : 'TRANSMISSÃO AO VIVO',
       bannerSub: isTraining
         ? 'Treine chutes, passes, cruzamentos e drible'
         : isOnline
         ? `${config.homeTeam.abbr} vs ${config.awayTeam.abbr} · Ao Vivo`
         : `${config.homeTeam.name} vs ${config.awayTeam.name} · ${diff.label}`,
-      bannerTimer: isTraining || isOnline ? 1.8 : 0,
+      bannerTimer: skipPreMatchScreen ? 1.8 : 0,
       cardBanner: null as { color: 'yellow' | 'red'; playerName: string; abbr: string; timer: number } | null,
       camX: 0,
       camY: 0,
@@ -813,7 +854,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       announce('Arena de Treino pronta! Escolha um desafio ou treine livre.', true);
     } else {
       resetPositions('home');
-      if (isOnline) AudioFX.playWhistle('kickoff');
+      if (isOnline || isCareer) AudioFX.playWhistle('kickoff');
       announce(`Transmissão ao vivo! ${config.homeTeam.name} enfrenta ${config.awayTeam.name}.`, true);
     }
 
@@ -1083,6 +1124,14 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         ty = passer.y + aimY * 140;
       }
 
+      const passSkill = passer.data.passing ?? passer.data.ovr;
+      const isHumanUser = passer === g.activeHome || (hasHumanAway && passer === g.activeAway);
+      const passErrScale = passSkill < 74 ? (74 - passSkill) * (isHumanUser ? 0.75 : 1.75) : 0;
+      if (passErrScale > 0 && target) {
+        tx += (Math.random() - 0.5) * passErrScale * 1.85;
+        ty += (Math.random() - 0.5) * passErrScale * 2.05;
+      }
+
       if (target) {
         if (passer.side === 'home' && target.data.role !== 'GOL' && lockedIdx === undefined) g.activeHome = target;
         if (passer.side === 'away' && target.data.role !== 'GOL' && hasHumanAway) g.activeAway = target;
@@ -1100,12 +1149,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       const dx = tx - g.ball.x;
       const dy = ty - g.ball.y;
       const dist = Math.hypot(dx, dy) || 1;
+      const passPaceMult = passSkill < 67 ? 0.93 : 1;
       const spd =
-        kind === 'cross'
+        (kind === 'cross'
           ? Math.min(410, Math.max(265, dist * 1.56))
           : kind === 'through'
           ? Math.min(435, Math.max(285, dist * 1.85))
-          : Math.min(395, Math.max(245, dist * 1.82));
+          : Math.min(395, Math.max(245, dist * 1.82))) * passPaceMult;
 
       g.ball.vx = (dx / dist) * spd;
       g.ball.vy = (dy / dist) * spd;
@@ -1140,13 +1190,14 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
       const p = Math.max(0.22, Math.min(1, power));
       const statShoot = shooter.data.shooting ?? shooter.data.ovr;
-      const shotBoost = (statShoot - 75) * 2.15;
-      const weakScatter = shooter.data.ovr < 68 ? (Math.random() - 0.5) * 22 : 0;
-      targetY = Math.max(-PITCH.goalHalfW - 8, Math.min(PITCH.goalHalfW + 8, targetY + weakScatter));
+      const shotBoost = (statShoot - 75) * 1.65;
+      const weakScatter =
+        statShoot < 74 ? (Math.random() - 0.5) * ((74 - statShoot) * 1.65) : 0;
+      targetY = Math.max(-PITCH.goalHalfW - 14, Math.min(PITCH.goalHalfW + 14, targetY + weakScatter));
       const dx = goalX - g.ball.x;
       const dy = targetY - g.ball.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const spd = Math.max(290, 365 + p * 285 + shotBoost + (isVolley ? 48 : 0));
+      const spd = Math.max(305, 365 + p * 285 + shotBoost + (isVolley ? 48 : 0));
       const finCurve = curveAmount !== 0 ? curveAmount : aimY !== 0 ? -aimY * 32 : 0;
 
       g.ball.prevTouchPlayer = g.ball.lastTouchPlayer;
@@ -1325,7 +1376,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         Math.min(1.0, g.userPasses * 0.08) +
         Math.min(0.8, g.userTackles * 0.2) +
         (g.homeScore > g.awayScore ? 0.5 : 0);
-      onFinish({
+      onFinishRef.current({
         homeScore: g.homeScore,
         awayScore: g.awayScore,
         homeShots: g.homeShots,
@@ -1593,11 +1644,12 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           if (segD < 18) laneBlocked += 1.25;
         }
 
-        const forwardGain = (dx * dir) / 140;
-        const spaceBonus = Math.min(1.1, nearestOppToTm / 68);
+        const forwardGain = (dx * dir) / 155;
+        const spaceBonus = Math.min(1.25, nearestOppToTm / 64);
         const roleBonus = tm.data.role === 'ATA' ? 0.45 : tm.data.role === 'MEI' ? 0.25 : 0;
-        const distPenalty = dist > 230 ? (dist - 230) / 180 : 0;
-        const score = forwardGain * 1.15 + spaceBonus + roleBonus - laneBlocked - distPenalty;
+        const careerUserBonus = lockedIdx !== undefined && tm === g.activeHome && nearestOppToTm > 26 ? 0.55 : 0;
+        const distPenalty = dist > 240 ? (dist - 240) / 190 : 0;
+        const score = forwardGain * 1.05 + spaceBonus + roleBonus + careerUserBonus - laneBlocked - distPenalty;
 
         if (score > bestScore) {
           bestScore = score;
@@ -1622,12 +1674,29 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       if (b.owner === pl) {
         const goalX = PITCH.halfW * dir;
         const distToGoal = Math.abs(goalX - pl.x);
-        const smartBoost = pl.side === 'away' ? diff.punishFactor : 0.72;
-        const passFactor = pl.side === 'away' ? diff.passRate : Math.max(0.24, diff.passRate);
+        const smartBoost = pl.side === 'away' ? diff.punishFactor : 0.78;
+        const passFactor = pl.side === 'away' ? Math.max(0.28, diff.passRate) : Math.max(0.34, diff.passRate);
 
-        // 1. Shoot when in good scoring range
-        if (distToGoal < 235 && Math.abs(pl.y) < 138 && Math.random() < diff.shotFreq) {
-          const openCorner = (pl.y >= 0 ? -1 : 1) * (0.74 + Math.random() * 0.24);
+        let shotBlocked = false;
+        for (const o of opps) {
+          if (o.slot === 'GOL') continue;
+          const ahead = (o.x - pl.x) * dir;
+          if (ahead > 4 && ahead < 88 && Math.abs(o.y - pl.y) < 22) {
+            shotBlocked = true;
+            break;
+          }
+        }
+
+        // 1. Shoot decisively when in scoring range
+        const closeOpenShot = distToGoal < 148 && Math.abs(pl.y) < 105 && !shotBlocked;
+        const boxShot = distToGoal < 245 && Math.abs(pl.y) < 145 && (!shotBlocked || Math.random() < 0.35);
+        const longShot = distToGoal < 290 && Math.abs(pl.y) < 115 && !shotBlocked;
+        if (
+          (closeOpenShot && Math.random() < Math.max(0.32, diff.shotFreq * 2.5)) ||
+          (boxShot && Math.random() < Math.max(0.11, diff.shotFreq * 1.45)) ||
+          (longShot && Math.random() < diff.shotFreq * 0.55)
+        ) {
+          const openCorner = (pl.y >= 0 ? -1 : 1) * (0.72 + Math.random() * 0.26);
           performShot(pl, 0.68 + Math.random() * 0.32, openCorner);
           return { mx: 0, my: 0 };
         }
@@ -1645,33 +1714,34 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
 
         if (pl.aiPassCooldown <= 0) {
           const { target, score } = pickBotPassOption(pl);
-          const onWingCross = distToGoal < 195 && Math.abs(pl.y) > 76;
-          const underTightPress = nearOpp < 56;
-          const underMediumPress = nearOpp < 96;
+          const onWingCross = distToGoal < 215 && Math.abs(pl.y) > 70;
+          const underTightPress = nearOpp < 76;
+          const underMediumPress = nearOpp < 126;
           const isBuildUpRole = pl.data.role === 'ZAG' || pl.data.role === 'MEI';
 
           if (target) {
             const wantPass =
-              (underTightPress && Math.random() < 0.52 + smartBoost * 0.42) ||
-              (underMediumPress && score > 0.15 && Math.random() < passFactor * 1.45) ||
-              (onWingCross && Math.random() < passFactor * 1.35) ||
-              (isBuildUpRole && score > 0.32 && Math.random() < passFactor * 0.75) ||
-              (score > 0.78 && Math.random() < passFactor * 0.85);
+              (underTightPress && Math.random() < 0.72 + smartBoost * 0.25) ||
+              (shotBlocked && distToGoal < 255 && Math.random() < 0.78) ||
+              (underMediumPress && score > -0.25 && Math.random() < passFactor * 1.75) ||
+              (onWingCross && Math.random() < 0.55 + passFactor * 0.85) ||
+              (isBuildUpRole && score > -0.15 && Math.random() < passFactor * 1.35) ||
+              (score > 0.12 && Math.random() < passFactor * 1.35);
 
             if (wantPass) {
               const kind: 'short' | 'through' | 'cross' = onWingCross
                 ? 'cross'
-                : (target.x - pl.x) * dir > 55 && target.data.role === 'ATA' && Math.random() < 0.55
+                : (target.x - pl.x) * dir > 52 && target.data.role === 'ATA' && Math.random() < 0.55
                 ? 'through'
                 : 'short';
               const aimX = target.x - pl.x;
               const aimY = target.y - pl.y;
-              pl.aiPassCooldown = Math.max(0.28, 0.75 - smartBoost * 0.38);
+              pl.aiPassCooldown = Math.max(0.24, 0.56 - smartBoost * 0.24);
               performPass(pl, aimX, aimY, kind);
               return { mx: 0, my: 0 };
             }
-          } else if (underTightPress && Math.random() < passFactor) {
-            pl.aiPassCooldown = 0.45;
+          } else if (underTightPress && Math.random() < passFactor * 1.5) {
+            pl.aiPassCooldown = 0.4;
             performPass(pl, dir, (Math.random() - 0.5) * 0.7, 'short');
             return { mx: 0, my: 0 };
           }
@@ -1791,10 +1861,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           target.data = incoming;
           target.stamina = 100;
           target.yellowCards = 0;
+          const ovrBoost = Math.max(-4, (incoming.ovr - 75) * 0.22);
+          const paceBoost = incoming.pace ? Math.max(-4, (incoming.pace - 75) * 0.24) : 0;
           target.speed = Math.max(
-            82,
-            (incoming.role === 'ATA' ? 148 : incoming.role === 'MEI' ? 142 : incoming.role === 'ZAG' ? 136 : 124) +
-              (incoming.ovr - 75) * 1.45
+            134,
+            (incoming.role === 'ATA' ? 152 : incoming.role === 'MEI' ? 147 : incoming.role === 'ZAG' ? 142 : 132) +
+              ovrBoost +
+              paceBoost
           );
           const nextBench = currentBench.map((b, i) => (i === benchIdx ? oldSpec : b));
           benchListRef.current = nextBench;
@@ -2194,7 +2267,14 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
         const p1DistToBall = p1 ? Math.hypot(p1.x - g.ball.x, p1.y - g.ball.y) : 999;
         const ballFreeAndClose = !g.ball.owner && p1DistToBall < 130;
 
-        if ((p1ShortPass || p1ThroughPass || p1CrossPass) && ballFreeAndClose) {
+        if (lockedIdx !== undefined && homeHasBall && g.ball.owner && p1 && g.ball.owner !== p1) {
+          if (p1ShortPass || p1ThroughPass || p1CrossPass) {
+            const carrier = g.ball.owner;
+            const kind = p1CrossPass ? 'cross' : p1ThroughPass ? 'through' : 'short';
+            carrier.aiPassCooldown = 0.35;
+            performPass(carrier, p1.x - carrier.x, p1.y - carrier.y, kind);
+          }
+        } else if ((p1ShortPass || p1ThroughPass || p1CrossPass) && ballFreeAndClose) {
           g.p1Buffer = {
             kind: p1CrossPass ? 'cross' : p1ThroughPass ? 'through' : 'short',
             aimX: p1Move.ix,
@@ -2456,7 +2536,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
           const ny = my / mlen;
           const drain = sprinting ? 18 : 3.2;
           pl.stamina = Math.max(12, pl.stamina - dt * drain);
-          const stamFactor = 0.82 + (pl.stamina / 100) * 0.2;
+          const stamFactor = 0.88 + (pl.stamina / 100) * 0.14;
           pl.vx = nx * spd * stamFactor;
           pl.vy = ny * spd * stamFactor;
           pl.dirX = nx;
@@ -2519,10 +2599,13 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
             const d = Math.hypot(other.x - b.x, other.y - b.y);
             const shieldPenalty = ow.shieldTimer > 0 ? -4.5 : 0;
             const dribbleBonus = Math.hypot(ow.vx, ow.vy) > 65 ? -1.5 : 0;
+            const dribSkill = ow.data.dribbling ?? ow.data.ovr;
+            const weakControlBonus = dribSkill < 73 ? (73 - dribSkill) * 0.16 : 0;
             const stealR =
               (other.slot === 'GOL' ? 16 : other.side === 'away' ? 9 + diff.punishFactor * 2.5 : 11) +
               shieldPenalty +
-              dribbleBonus;
+              dribbleBonus +
+              weakControlBonus;
             if (ow.shieldTimer > 0 && d < 14 && d >= stealR) {
               other.x += (other.x - ow.x) * 0.14;
               other.y += (other.y - ow.y) * 0.14;
@@ -2688,6 +2771,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
               b.lastTouchPlayer = pl;
               b.pickupCooldown = 0.14;
               if (isGk) pl.aiPassCooldown = 0.45;
+              else if (pl !== g.activeHome && (!hasHumanAway || pl !== g.activeAway)) pl.aiPassCooldown = 0.18;
               if (pl.side === 'home' && !isGk && lockedIdx === undefined) g.activeHome = pl;
               if (pl.side === 'away' && !isGk && hasHumanAway) g.activeAway = pl;
 
@@ -2711,10 +2795,20 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       const lockedUser = lockedIdx !== undefined ? g.activeHome : null;
       const focusX = lockedUser ? lockedUser.x * 0.55 + b.x * 0.45 : b.x + lookAhead;
       const focusY = lockedUser ? lockedUser.y * 0.55 + b.y * 0.45 : b.y * 0.58;
-      const targetCamX = Math.max(-225, Math.min(225, focusX));
-      const targetCamY = Math.max(-95, Math.min(95, focusY));
+      const targetCamX = Math.max(-225, Math.min(225, Number.isFinite(focusX) ? focusX : 0));
+      const targetCamY = Math.max(-95, Math.min(95, Number.isFinite(focusY) ? focusY : 0));
       g.camX += (targetCamX - g.camX) * Math.min(1, dt * 7.2);
       g.camY += (targetCamY - g.camY) * Math.min(1, dt * 7.2);
+      if (!Number.isFinite(g.camX)) g.camX = 0;
+      if (!Number.isFinite(g.camY)) g.camY = 0;
+      if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+        b.x = 0;
+        b.y = 0;
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        b.z = 0;
+      }
 
       recordSnapshot();
     };
@@ -3903,7 +3997,7 @@ export const MatchCanvas: React.FC<Props> = ({ config, onFinish, onExit }) => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [config, onFinish, weather]);
+  }, [config, weather]);
 
   const handleSubstitute = (starterIdx: number, benchIdx: number) => {
     if (subsUsed >= 5) return;

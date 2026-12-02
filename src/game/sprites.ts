@@ -182,6 +182,7 @@ class PixelGrid {
   }
 
   line(x0: number, y0: number, x1: number, y1: number, color: string, thickness = 1) {
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
     let ix0 = Math.round(x0);
     let iy0 = Math.round(y0);
     const ix1 = Math.round(x1);
@@ -192,7 +193,8 @@ class PixelGrid {
     const sy = iy0 < iy1 ? 1 : -1;
     let err = dx - dy;
 
-    while (true) {
+    let guard = 0;
+    while (guard++ < 512) {
       if (thickness <= 1) {
         this.set(ix0, iy0, color);
       } else {
