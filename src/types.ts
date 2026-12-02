@@ -120,6 +120,8 @@ export interface OnlineGuestInput {
   iy: number;
   sprint: boolean;
   passJust: boolean;
+  throughJust?: boolean;
+  crossJust?: boolean;
   shootHeld: boolean;
   shootJust: boolean;
   shootReleased: boolean;
@@ -152,6 +154,9 @@ export interface OnlineSyncedState {
   activeAwayId: string | null;
   p1Power: number;
   p2Power: number;
+  homeShots?: number;
+  awayShots?: number;
+  homePossPct?: number;
   players: {
     id: string;
     x: number;
@@ -175,6 +180,25 @@ export interface OnlineBridge {
   roomCode?: string;
   hostNickname?: string;
   guestNickname?: string;
+}
+
+export interface OnlinePresencePlayer {
+  playerId: number;
+  nickname: string;
+  favoriteTeamId: string;
+  elo: number;
+  status: 'lobby' | 'room' | 'playing';
+  roomCode?: string;
+}
+
+export interface OnlinePresenceEvent {
+  id: number;
+  playerId: number;
+  nickname: string;
+  favoriteTeamId: string;
+  elo: number;
+  event: 'joined' | 'left';
+  ts: number;
 }
 
 export interface MatchConfig {

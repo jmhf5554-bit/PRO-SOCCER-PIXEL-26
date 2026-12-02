@@ -7,7 +7,7 @@ import { TeamPickerModal } from './components/TeamPickerModal';
 import { DIFFICULTIES, LEAGUES, TEAMS, getTeamBench, isKitClash } from './data/leagues';
 import { MatchCanvas } from './game/MatchCanvas';
 import { CareerView } from './modes/CareerView';
-import { OnlineAuthSession, OnlineView } from './modes/OnlineView';
+import { OnlineAuthSession, OnlineView, OnlineViewTab } from './modes/OnlineView';
 import { TournamentView } from './modes/TournamentView';
 import {
   DifficultyId,
@@ -20,7 +20,7 @@ import {
   WeatherId
 } from './types';
 
-type Screen = 'HOME' | 'QUICK' | 'CAREER' | 'TOURNAMENT' | 'ONLINE' | 'PLAYING' | 'RESULT';
+type Screen = 'HOME' | 'QUICK' | 'CAREER' | 'TOURNAMENT' | 'ONLINE' | 'OPEN_WORLD' | 'PLAYING' | 'RESULT';
 type HomeTab = 'INICIO' | 'MODOS' | 'ONLINE' | 'AJUSTES';
 
 function calcTeamRatings(team: TeamSpec) {
@@ -200,13 +200,24 @@ const BroadcastBackdrop: React.FC = () => {
 };
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>('HOME');
+  const [screen, setScreen] = useState<Screen>(() => {
+    try {
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('sala')?.trim()) {
+        return 'ONLINE';
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+    return 'HOME';
+  });
   const [homeTab, setHomeTab] = useState<HomeTab>('INICIO');
   const [muted, setMuted] = useState(AudioFX.isMuted());
   const [isFullscreen, setIsFullscreen] = useState(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
   );
   const [onlineSession, setOnlineSession] = useState<OnlineAuthSession | null>(null);
+  const [onlineInitialTab, setOnlineInitialTab] = useState<OnlineViewTab>('lobby');
+  const [onlineTabNonce, setOnlineTabNonce] = useState(0);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -348,6 +359,50 @@ export default function App() {
     setScreen(returnScreenRef.current);
   }, []);
 
+  const openMundoAberto = useCallback(() => {
+    AudioFX.playSelectBeep(true);
+    try {
+      const rawPlayer = localStorage.getItem('brfc_career_player_v2');
+      let careerParsed: { clubId?: string; custom?: PlayerSpec } | null = null;
+      if (rawPlayer) careerParsed = JSON.parse(rawPlayer);
+      const club =
+        (careerParsed?.clubId ? TEAMS.find((t) => t.id === careerParsed.clubId) : null) || homeTeam;
+      const star = careerParsed?.custom || club.players[4] || club.players[0];
+      localStorage.setItem(
+        'brfc_active_profile_v1',
+        JSON.stringify({
+          name: star.name,
+          clubName: club.name,
+          clubAbbr: club.abbr,
+          custom: star,
+          kit: {
+            c1: club.kit.c1,
+            c2: club.kit.c2,
+            shorts: club.kit.shorts,
+            socks: club.kit.socks
+          }
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    setScreen('OPEN_WORLD');
+  }, [homeTeam]);
+
+  useEffect(() => {
+    const onMsg = (evt: MessageEvent) => {
+      if (evt.origin !== window.location.origin) return;
+      if (evt.data?.type === 'brfc_open_world_exit') {
+        setScreen('HOME');
+        window.dispatchEvent(new Event('brfc_career_sync'));
+      } else if (evt.data?.type === 'brfc_open_world_sync') {
+        window.dispatchEvent(new Event('brfc_career_sync'));
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
   const toggleMute = () => setMuted(AudioFX.setMuted(!AudioFX.isMuted()));
 
   const isOnlineMatch =
@@ -440,6 +495,18 @@ export default function App() {
                         </button>
                       );
                     })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AudioFX.playSelectBeep(true);
+                        setOnlineInitialTab('account');
+                        setOnlineTabNonce((n) => n + 1);
+                        setScreen('ONLINE');
+                      }}
+                      className="pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 border-transparent text-cyan-300 hover:text-white hover:border-cyan-400 transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Minha Conta
+                    </button>
                   </nav>
 
                   {/* Zone 3: Single Primary CTA */}
@@ -589,6 +656,8 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             AudioFX.playSelectBeep(true);
+                            setOnlineInitialTab('lobby');
+                            setOnlineTabNonce((n) => n + 1);
                             setScreen('ONLINE');
                           }}
                           className="flex-1 px-5 py-4 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
@@ -623,6 +692,22 @@ export default function App() {
                             </div>
                           </div>
                           <span className="text-sm font-black text-slate-300 shrink-0">→</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={openMundoAberto}
+                          className="flex-1 px-5 py-4 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-display text-base font-black uppercase text-white group-hover:text-cyan-300 transition">
+                              Mundo Aberto (Bairro &amp; Quadras)
+                            </div>
+                            <div className="text-xs text-slate-400 truncate">
+                              Explore o bairro 3D, compre chuteiras, dê autógrafos e jogue nas 3 quadras
+                            </div>
+                          </div>
+                          <span className="text-sm font-black text-cyan-300 shrink-0">→</span>
                         </button>
 
                         <button
@@ -683,6 +768,12 @@ export default function App() {
                           onClick: () => setScreen('TOURNAMENT')
                         },
                         {
+                          title: 'Mundo Aberto (Bairro 3D)',
+                          sub: 'Câmera por cima do ombro, loja de chuteiras, fãs e 3 quadras jogáveis',
+                          tag: 'BAIRRO 3D',
+                          onClick: openMundoAberto
+                        },
+                        {
                           title: 'Elenco Tático (5v5)',
                           sub: 'Edite os 5 titulares, reservas e tática do seu time',
                           tag: 'ELENCO',
@@ -729,6 +820,8 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             AudioFX.playSelectBeep(true);
+                            setOnlineInitialTab('lobby');
+                            setOnlineTabNonce((n) => n + 1);
                             setScreen('ONLINE');
                           }}
                           className="min-h-[48px] px-7 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display text-sm font-black uppercase tracking-wider cursor-pointer shadow-lg transition"
@@ -1370,6 +1463,19 @@ export default function App() {
             onSessionChange={setOnlineSession}
             onBack={() => setScreen('HOME')}
             onStartOnlineMatch={(cfg, cb) => launchMatch(cfg, 'ONLINE', cb)}
+            initialTab={onlineInitialTab}
+            tabRequestKey={onlineTabNonce}
+          />
+        </div>
+      )}
+
+      {screen === 'OPEN_WORLD' && (
+        <div className="fixed inset-0 z-30 w-screen h-[100dvh] bg-[#0c1921] overflow-hidden pointer-events-auto">
+          <iframe
+            src="/mundo-aberto.html"
+            title="BRFC 26 — Mundo Aberto (Bairro & Quadras)"
+            className="w-full h-full border-0 block"
+            allow="pointer-lock"
           />
         </div>
       )}

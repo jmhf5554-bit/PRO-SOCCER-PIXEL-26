@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
 import http from 'http';
@@ -13,8 +14,7 @@ import {
   recordOnlineMatch,
   updatePlayerProfile
 } from './src/db/onlineRepo.ts';
-import { adminAuth } from './src/lib/firebase-admin.ts';
-import { AuthRequest, requireAuth } from './src/middleware/auth.ts';
+import { AuthRequest, requireAuth, signDeviceToken, verifyBearerToken } from './src/middleware/auth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,11 +59,98 @@ interface QueueEntry {
   queuedAt: number;
 }
 
+interface ServerPresencePlayer {
+  playerId: number;
+  nickname: string;
+  favoriteTeamId: string;
+  elo: number;
+  status: 'lobby' | 'room' | 'playing';
+  roomCode?: string;
+}
+
+interface ServerPresenceEvent {
+  id: number;
+  playerId: number;
+  nickname: string;
+  favoriteTeamId: string;
+  elo: number;
+  event: 'joined' | 'left';
+  ts: number;
+}
+
 const rooms = new Map<string, OnlineRoom>();
 const clientRoom = new Map<WebSocket, string>();
 const clientPlayer = new Map<WebSocket, PublicPlayer>();
 const socketLastSeen = new Map<WebSocket, number>();
 const matchmakingQueue: QueueEntry[] = [];
+const presenceEvents: ServerPresenceEvent[] = [];
+let nextPresenceEventId = 1;
+
+function isPlayerOnline(playerId: number): boolean {
+  for (const [ws, pl] of clientPlayer.entries()) {
+    if (pl.id === playerId && ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getOnlinePlayersList(): ServerPresencePlayer[] {
+  const byId = new Map<number, ServerPresencePlayer>();
+  for (const [ws, pl] of clientPlayer.entries()) {
+    if (ws.readyState !== WebSocket.OPEN) continue;
+    const code = clientRoom.get(ws);
+    const rm = code ? rooms.get(code) : undefined;
+    const status: ServerPresencePlayer['status'] = rm
+      ? rm.status === 'playing'
+        ? 'playing'
+        : 'room'
+      : 'lobby';
+
+    const existing = byId.get(pl.id);
+    if (!existing || status === 'playing' || (status === 'room' && existing.status === 'lobby')) {
+      byId.set(pl.id, {
+        playerId: pl.id,
+        nickname: pl.nickname,
+        favoriteTeamId: pl.favoriteTeamId,
+        elo: pl.elo,
+        status,
+        roomCode: rm?.code
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => b.elo - a.elo);
+}
+
+function recordPresenceEvent(player: PublicPlayer, event: 'joined' | 'left'): ServerPresenceEvent {
+  const entry: ServerPresenceEvent = {
+    id: nextPresenceEventId++,
+    playerId: player.id,
+    nickname: player.nickname,
+    favoriteTeamId: player.favoriteTeamId,
+    elo: player.elo,
+    event,
+    ts: Date.now()
+  };
+  presenceEvents.unshift(entry);
+  if (presenceEvents.length > 100) {
+    presenceEvents.length = 100;
+  }
+  return entry;
+}
+
+function broadcastPresence(latestEvent?: ServerPresenceEvent) {
+  const onlinePlayers = getOnlinePlayersList();
+  const recentEvents = presenceEvents.slice(0, 60);
+  for (const [ws] of clientPlayer.entries()) {
+    sendJson(ws, {
+      type: 'presence_update',
+      onlinePlayers,
+      presenceEvents: recentEvents,
+      ...(latestEvent ? { latestEvent } : {})
+    });
+  }
+}
 
 function serializeRoom(room: OnlineRoom) {
   return {
@@ -133,6 +220,25 @@ app.post('/api/online/session', requireAuth, async (req: AuthRequest, res: Respo
   }
 });
 
+app.post('/api/online/device-session', async (req: Request, res: Response) => {
+  try {
+    const rawNick = typeof req.body?.nickname === 'string' ? req.body.nickname.trim() : '';
+    if (rawNick.length < 2 || rawNick.length > 18 || !/^[a-zA-Z0-9À-ÿ _.-]+$/.test(rawNick)) {
+      res.status(400).json({ error: 'Digite um apelido válido com 2 a 18 caracteres.' });
+      return;
+    }
+
+    const favoriteTeamId =
+      typeof req.body?.favoriteTeamId === 'string' ? req.body.favoriteTeamId.trim().slice(0, 40) : 'flamengo';
+    const uid = `dev_${crypto.randomUUID()}`;
+    const player = await getOrCreatePlayerByUid(uid, '', rawNick, favoriteTeamId);
+    const token = signDeviceToken(uid, player.nickname);
+    res.json({ token, player });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Erro ao criar acesso online.' });
+  }
+});
+
 app.get('/api/online/me', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const player = await getPlayerByUid(req.user!.uid);
@@ -167,11 +273,19 @@ app.post('/api/online/profile', requireAuth, async (req: AuthRequest, res: Respo
         clientPlayer.set(ws, updated);
       }
     }
+    broadcastPresence();
 
     res.json({ player: updated });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Erro ao atualizar perfil.' });
   }
+});
+
+app.get('/api/online/presence', requireAuth, (_req: AuthRequest, res: Response) => {
+  res.json({
+    onlinePlayers: getOnlinePlayersList(),
+    presenceEvents: presenceEvents.slice(0, 60)
+  });
 });
 
 app.get('/api/online/leaderboard', async (_req: Request, res: Response) => {
@@ -265,6 +379,7 @@ function evictParticipantFromRoom(room: OnlineRoom, isHost: boolean, reasonNotic
       });
     }
     broadcastOpenRoomsToLobby();
+    broadcastPresence();
   }
 }
 
@@ -342,6 +457,7 @@ function joinWaitingRoomAsGuest(
     notice: `${player.nickname} entrou na sala!`
   });
   broadcastOpenRoomsToLobby();
+  broadcastPresence();
 }
 
 // ==================== ONLINE SUPERVISOR LOOP ====================
@@ -357,6 +473,7 @@ setInterval(() => {
       continue;
     }
     if (ws.readyState === WebSocket.OPEN) {
+      ws.ping();
       sendJson(ws, { type: 'supervisor_heartbeat', ts: now });
     }
   }
@@ -447,6 +564,9 @@ setInterval(() => {
 
 wss.on('connection', (ws: WebSocket) => {
   socketLastSeen.set(ws, Date.now());
+  ws.on('pong', () => {
+    socketLastSeen.set(ws, Date.now());
+  });
 
   ws.on('message', async (raw) => {
     socketLastSeen.set(ws, Date.now());
@@ -458,8 +578,8 @@ wss.on('connection', (ws: WebSocket) => {
     }
 
     const type = typeof msg.type === 'string' ? msg.type : '';
-    if (type === 'ping') {
-      sendJson(ws, { type: 'pong', ts: Date.now() });
+    if (type === 'ping' || type === 'pong') {
+      if (type === 'ping') sendJson(ws, { type: 'pong', ts: Date.now() });
       return;
     }
 
@@ -470,14 +590,38 @@ wss.on('connection', (ws: WebSocket) => {
         return;
       }
       try {
-        const decoded = await adminAuth.verifyIdToken(token);
+        const decoded = await verifyBearerToken(token);
         const player =
           (await getPlayerByUid(decoded.uid)) ||
-          (await getOrCreatePlayerByUid(decoded.uid, decoded.email || '', typeof decoded.name === 'string' ? decoded.name : undefined));
+          (await getOrCreatePlayerByUid(decoded.uid, decoded.email || '', decoded.name || undefined));
+        const wasOnline = isPlayerOnline(player.id);
         clientPlayer.set(ws, player);
-        sendJson(ws, { type: 'authed', player, rooms: getOpenRoomsList(), supervisorActive: true });
+        const joinEvent = !wasOnline ? recordPresenceEvent(player, 'joined') : undefined;
+        sendJson(ws, {
+          type: 'authed',
+          player,
+          rooms: getOpenRoomsList(),
+          onlinePlayers: getOnlinePlayersList(),
+          presenceEvents: presenceEvents.slice(0, 60),
+          supervisorActive: true
+        });
+        broadcastPresence(joinEvent);
       } catch {
         sendJson(ws, { type: 'error', error: 'Sessão expirada. Faça login novamente.' });
+      }
+      return;
+    }
+
+    if (type === 'logout') {
+      const leavingPlayer = clientPlayer.get(ws);
+      removeFromQueue(ws, leavingPlayer?.id);
+      removeFromRoom(ws);
+      clientPlayer.delete(ws);
+      if (leavingPlayer && !isPlayerOnline(leavingPlayer.id)) {
+        const leftEvent = recordPresenceEvent(leavingPlayer, 'left');
+        broadcastPresence(leftEvent);
+      } else {
+        broadcastPresence();
       }
       return;
     }
@@ -677,6 +821,7 @@ wss.on('connection', (ws: WebSocket) => {
       clientRoom.set(ws, code);
       sendJson(ws, { type: 'room_joined', role: 'host', room: serializeRoom(room) });
       broadcastOpenRoomsToLobby();
+      broadcastPresence();
       return;
     }
 
@@ -712,6 +857,7 @@ wss.on('connection', (ws: WebSocket) => {
       removeFromQueue(ws, player.id);
       removeFromRoom(ws);
       sendJson(ws, { type: 'room_left', rooms: getOpenRoomsList() });
+      broadcastPresence();
       return;
     }
 
@@ -756,6 +902,7 @@ wss.on('connection', (ws: WebSocket) => {
       room.matchRecorded = false;
       broadcastRoom(room, { type: 'match_started', room: serializeRoom(room) });
       broadcastOpenRoomsToLobby();
+      broadcastPresence();
       return;
     }
 
@@ -820,6 +967,7 @@ wss.on('connection', (ws: WebSocket) => {
         });
       }
       broadcastOpenRoomsToLobby();
+      broadcastPresence();
     }
   });
 
@@ -829,6 +977,12 @@ wss.on('connection', (ws: WebSocket) => {
     markParticipantDisconnected(ws);
     clientPlayer.delete(ws);
     socketLastSeen.delete(ws);
+    if (player && !isPlayerOnline(player.id)) {
+      const leftEvent = recordPresenceEvent(player, 'left');
+      broadcastPresence(leftEvent);
+    } else if (player) {
+      broadcastPresence();
+    }
   });
 });
 

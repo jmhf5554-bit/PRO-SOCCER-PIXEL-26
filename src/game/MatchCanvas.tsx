@@ -265,7 +265,8 @@ export const MatchCanvas: React.FC<Props> = ({
   const [voiceOn, setVoiceOn] = useState(() => Narrator.isVoiceEnabled());
   const [commentary, setCommentary] = useState('Escalações confirmadas! Vai começar o espetáculo!');
   const [isReplay, setIsReplay] = useState(false);
-  const isOnlineMode = config.mode === 'online_host' || config.mode === 'online_guest';
+  const isOnlineGuestMode = config.mode === 'online_guest';
+  const isOnlineMode = config.mode === 'online_host' || isOnlineGuestMode;
   const isCareerMode = config.mode === 'career_player' || config.mode === 'career_manager';
   const [isPreMatch, setIsPreMatch] = useState(!isOnlineMode && !isCareerMode);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
@@ -853,6 +854,8 @@ export const MatchCanvas: React.FC<Props> = ({
       iy: 0,
       sprint: false,
       passJust: false,
+      throughJust: false,
+      crossJust: false,
       shootHeld: false,
       shootJust: false,
       shootReleased: false,
@@ -867,6 +870,8 @@ export const MatchCanvas: React.FC<Props> = ({
             remoteGuestInput.sprint = inp.sprint;
             remoteGuestInput.shootHeld = inp.shootHeld;
             if (inp.passJust) remoteGuestInput.passJust = true;
+            if (inp.throughJust) remoteGuestInput.throughJust = true;
+            if (inp.crossJust) remoteGuestInput.crossJust = true;
             if (inp.shootJust) remoteGuestInput.shootJust = true;
             if (inp.shootReleased) remoteGuestInput.shootReleased = true;
             if (inp.switchJust) remoteGuestInput.switchJust = true;
@@ -882,6 +887,9 @@ export const MatchCanvas: React.FC<Props> = ({
             g.awayScore = st.awayScore;
             g.camX = st.camX;
             g.camY = st.camY;
+            if (st.bannerText && st.bannerText !== g.bannerText && st.bannerText.includes('GOOOOL')) {
+              AudioFX.playGoalCelebration();
+            }
             g.bannerText = st.bannerText;
             g.bannerSub = st.bannerSub;
             g.bannerTimer = st.bannerTimer;
@@ -914,6 +922,12 @@ export const MatchCanvas: React.FC<Props> = ({
               target.celebrateVariant = sp.celebrateVariant;
             }
             if (st.state === 'ENDED') {
+              if (typeof st.homeShots === 'number') g.homeShots = st.homeShots;
+              if (typeof st.awayShots === 'number') g.awayShots = st.awayShots;
+              if (typeof st.homePossPct === 'number') {
+                g.homePossTime = st.homePossPct;
+                g.awayPossTime = Math.max(0, 100 - st.homePossPct);
+              }
               finishGameNow();
             }
           })
@@ -1306,6 +1320,8 @@ export const MatchCanvas: React.FC<Props> = ({
       if (finishedRef.current) return;
       finishedRef.current = true;
       g.state = 'ENDED';
+      const totalPoss = Math.max(1, g.homePossTime + g.awayPossTime);
+      const homePossPct = Math.round((g.homePossTime / totalPoss) * 100);
       if (isOnlineHost && config.onlineBridge?.sendState) {
         config.onlineBridge.sendState({
           state: 'ENDED',
@@ -1335,6 +1351,9 @@ export const MatchCanvas: React.FC<Props> = ({
           activeAwayId: g.activeAway?.id || null,
           p1Power: g.p1Power,
           p2Power: g.p2Power,
+          homeShots: g.homeShots,
+          awayShots: g.awayShots,
+          homePossPct,
           players: g.players.map((p) => ({
             id: p.id,
             x: p.x,
@@ -1352,8 +1371,6 @@ export const MatchCanvas: React.FC<Props> = ({
       }
       Narrator.stop();
       AudioFX.playWhistle('fulltime');
-      const totalPoss = Math.max(1, g.homePossTime + g.awayPossTime);
-      const homePossPct = Math.round((g.homePossTime / totalPoss) * 100);
       const rawRating =
         6.2 +
         g.userGoals * 1.1 +
@@ -1883,16 +1900,36 @@ export const MatchCanvas: React.FC<Props> = ({
         }
         const mv = getP1Move();
         const t = touchInputRef.current;
-        config.onlineBridge?.sendGuestInput?.({
-          ix: mv.ix,
-          iy: mv.iy,
+        const payload: OnlineGuestInput = {
+          ix: Math.round(mv.ix * 100) / 100,
+          iy: Math.round(mv.iy * 100) / 100,
           sprint: keysHeld.has('ShiftLeft') || keysHeld.has('ShiftRight') || t.sprintHeld,
           passJust: keysJust.has('KeyJ') || keysJust.has('KeyX') || t.passJust,
+          throughJust: keysJust.has('KeyH') || t.throughJust,
+          crossJust: keysJust.has('KeyL') || t.crossJust,
           shootHeld: keysHeld.has('Space') || keysHeld.has('KeyK') || keysHeld.has('KeyZ') || t.shootHeld,
           shootJust: keysJust.has('Space') || keysJust.has('KeyK') || keysJust.has('KeyZ') || t.shootJust,
           shootReleased: p1ShootReleased || t.shootReleased,
-          switchJust: keysJust.has('ShiftLeft') || keysJust.has('ShiftRight') || t.switchJust
-        });
+          switchJust: keysJust.has('ShiftLeft') || keysJust.has('ShiftRight') || keysJust.has('KeyQ') || t.switchJust
+        };
+        guestSendAcc += dt;
+        const hasEdge =
+          payload.passJust ||
+          payload.throughJust ||
+          payload.crossJust ||
+          payload.shootJust ||
+          payload.shootReleased ||
+          payload.switchJust;
+        const stateChanged =
+          payload.ix !== lastGuestSent.ix ||
+          payload.iy !== lastGuestSent.iy ||
+          payload.sprint !== lastGuestSent.sprint ||
+          payload.shootHeld !== lastGuestSent.shootHeld;
+        if (hasEdge || (stateChanged && guestSendAcc >= 0.025) || guestSendAcc >= 0.066) {
+          guestSendAcc = 0;
+          lastGuestSent = { ...payload };
+          config.onlineBridge?.sendGuestInput?.(payload);
+        }
         return;
       }
 
@@ -2294,6 +2331,8 @@ export const MatchCanvas: React.FC<Props> = ({
         const p2Pass = isOnlineHost
           ? remoteGuestInput.passJust
           : keysJust.has('KeyN') || keysJust.has('Numpad1');
+        const p2Through = isOnlineHost ? Boolean(remoteGuestInput.throughJust) : false;
+        const p2Cross = isOnlineHost ? Boolean(remoteGuestInput.crossJust) : false;
         const p2ShootHeld = isOnlineHost
           ? remoteGuestInput.shootHeld
           : keysHeld.has('KeyM') || keysHeld.has('Numpad2') || keysHeld.has('Enter');
@@ -2305,6 +2344,8 @@ export const MatchCanvas: React.FC<Props> = ({
         if (isOnlineHost) {
           remoteGuestInput.switchJust = false;
           remoteGuestInput.passJust = false;
+          remoteGuestInput.throughJust = false;
+          remoteGuestInput.crossJust = false;
           remoteGuestInput.shootJust = false;
           remoteGuestInput.shootReleased = false;
         }
@@ -2315,10 +2356,10 @@ export const MatchCanvas: React.FC<Props> = ({
         if (p2Switch) switchClosest('away');
 
         if (p2 && g.ball.owner === p2) {
-          if (p2Pass) {
+          if (p2Pass || p2Through || p2Cross) {
             g.p2Charging = false;
             g.p2Power = 0;
-            performPass(p2, p2Move.ix, p2Move.iy, 'short');
+            performPass(p2, p2Move.ix, p2Move.iy, p2Cross ? 'cross' : p2Through ? 'through' : 'short');
           } else {
             if (p2ShootJust || (p2ShootHeld && !g.p2Charging)) {
               g.p2Charging = true;
@@ -3834,6 +3875,19 @@ export const MatchCanvas: React.FC<Props> = ({
     let lastTime = performance.now();
     let hudSyncAcc = 0;
     let stateSyncAcc = 0;
+    let guestSendAcc = 0;
+    let lastGuestSent: OnlineGuestInput = {
+      ix: 0,
+      iy: 0,
+      sprint: false,
+      passJust: false,
+      throughJust: false,
+      crossJust: false,
+      shootHeld: false,
+      shootJust: false,
+      shootReleased: false,
+      switchJust: false
+    };
     let rafId = 0;
 
     const loop = (now: number) => {
@@ -3922,7 +3976,7 @@ export const MatchCanvas: React.FC<Props> = ({
           p1Role: p1 ? p1.data.role : 'ATA',
           p1Power: Math.round(g.p1Power * 100),
           p1Stamina: Math.round(p1 ? p1.stamina : 100),
-          p1HasBall: Boolean(g.ball.owner && g.ball.owner.side === 'home'),
+          p1HasBall: Boolean(g.ball.owner && g.ball.owner.side === (isOnlineGuest ? 'away' : 'home')),
           inSetPiece: g.state === 'SET_PIECE',
           p2Name: p2 ? p2.data.name : config.awayTeam.abbr,
           p2Num: p2 ? p2.data.num : 9,
@@ -4151,14 +4205,22 @@ export const MatchCanvas: React.FC<Props> = ({
           <div className="flex flex-col items-center gap-1">
             {showTouchControls && (
               <div className="lg:hidden flex items-center gap-2 bg-slate-950/88 border-2 border-[#090d16] px-2 py-0.5 text-[9px] font-pixel text-white tabular-nums">
-                <span className="text-cyan-300 truncate max-w-[78px]">{hudState.p1Name}</span>
+                <span className="text-cyan-300 truncate max-w-[78px]">
+                  {isOnlineGuestMode ? hudState.p2Name : hudState.p1Name}
+                </span>
                 <div className="w-12 h-2 bg-slate-900 border border-[#090d16]">
-                  <div
-                    className={`h-full transition-all duration-75 ${
-                      hudState.p1Power > 65 ? 'bg-rose-500' : hudState.p1Power > 10 ? 'bg-amber-400' : 'bg-cyan-400'
-                    }`}
-                    style={{ width: `${hudState.p1Power > 0 ? hudState.p1Power : hudState.p1Stamina}%` }}
-                  />
+                  {(() => {
+                    const mPow = isOnlineGuestMode ? hudState.p2Power : hudState.p1Power;
+                    const mStam = isOnlineGuestMode ? hudState.p2Stamina : hudState.p1Stamina;
+                    return (
+                      <div
+                        className={`h-full transition-all duration-75 ${
+                          mPow > 65 ? 'bg-rose-500' : mPow > 10 ? 'bg-amber-400' : 'bg-cyan-400'
+                        }`}
+                        style={{ width: `${mPow > 0 ? mPow : mStam}%` }}
+                      />
+                    );
+                  })()}
                 </div>
               </div>
             )}

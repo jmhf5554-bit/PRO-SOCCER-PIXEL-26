@@ -16,6 +16,8 @@ import {
   MatchResult,
   OnlineBridge,
   OnlineGuestInput,
+  OnlinePresenceEvent,
+  OnlinePresencePlayer,
   OnlineSyncedState,
   WeatherId
 } from '../types';
@@ -78,29 +80,39 @@ interface ChatEntry {
   ts: number;
 }
 
+export type OnlineViewTab = 'lobby' | 'ranking' | 'history' | 'account';
+
 interface Props {
   session: OnlineAuthSession | null;
   onSessionChange: (session: OnlineAuthSession | null) => void;
   onStartOnlineMatch: (cfg: MatchConfig, onComplete: (res: MatchResult) => void) => void;
   onBack: () => void;
+  initialTab?: OnlineViewTab;
+  tabRequestKey?: number;
 }
 
 export const OnlineView: React.FC<Props> = ({
   session,
   onSessionChange,
   onStartOnlineMatch,
-  onBack
+  onBack,
+  initialTab = 'lobby',
+  tabRequestKey = 0
 }) => {
   const [nickname, setNickname] = useState('');
   const [favTeamId, setFavTeamId] = useState('flamengo');
   const [authLoading, setAuthLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [backendAvailable, setBackendAvailable] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
 
-  const [tab, setTab] = useState<'lobby' | 'ranking' | 'history'>('lobby');
+  const [tab, setTab] = useState<OnlineViewTab>(initialTab);
   const [wsConnected, setWsConnected] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomStateView[]>([]);
+  const [onlinePlayers, setOnlinePlayers] = useState<OnlinePresencePlayer[]>([]);
+  const [presenceEvents, setPresenceEvents] = useState<OnlinePresenceEvent[]>([]);
+  const [presenceFilter, setPresenceFilter] = useState<'all' | 'joined' | 'left'>('all');
   const [room, setRoom] = useState<RoomStateView | null>(null);
   const [crestPickerMode, setCrestPickerMode] = useState<'fav' | 'match' | null>(null);
   const [role, setRole] = useState<'host' | 'guest' | null>(null);
@@ -182,24 +194,46 @@ export const OnlineView: React.FC<Props> = ({
     activeRoomCodeRef.current = room?.code || null;
   }, [room]);
 
-  const fetchBoardData = useCallback(async () => {
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, tabRequestKey]);
+
+  useEffect(() => {
+    if (session?.player) {
+      setNickname((prev) => (prev.trim() ? prev : session.player.nickname));
+      setFavTeamId(session.player.favoriteTeamId || 'flamengo');
+    }
+  }, [session?.player.id, session?.player.favoriteTeamId, session?.player.nickname]);
+
+  const fetchBoardData = useCallback(async (tokenOverride?: string) => {
     try {
-      const [lbRes, histRes, roomsRes] = await Promise.all([
+      const authToken = tokenOverride || sessionRef.current?.token;
+      const [lbRes, histRes, roomsRes, presenceRes] = await Promise.all([
         fetch('/api/online/leaderboard'),
         fetch('/api/online/history'),
-        fetch('/api/online/rooms')
+        fetch('/api/online/rooms'),
+        authToken
+          ? fetch('/api/online/presence', {
+              headers: { Authorization: `Bearer ${authToken}` }
+            })
+          : Promise.resolve(null)
       ]);
-      if (lbRes.ok) {
+      if (lbRes.ok && lbRes.headers.get('content-type')?.includes('application/json')) {
         const d = await lbRes.json();
         setLeaderboard(d.leaderboard || []);
       }
-      if (histRes.ok) {
+      if (histRes.ok && histRes.headers.get('content-type')?.includes('application/json')) {
         const d = await histRes.json();
         setHistory(d.history || []);
       }
-      if (roomsRes.ok) {
+      if (roomsRes.ok && roomsRes.headers.get('content-type')?.includes('application/json')) {
         const d = await roomsRes.json();
         setOpenRooms(d.rooms || []);
+      }
+      if (presenceRes && presenceRes.ok && presenceRes.headers.get('content-type')?.includes('application/json')) {
+        const d = await presenceRes.json();
+        if (Array.isArray(d.onlinePlayers)) setOnlinePlayers(d.onlinePlayers);
+        if (Array.isArray(d.presenceEvents)) setPresenceEvents(d.presenceEvents);
       }
     } catch {
       // Transient network error
@@ -207,6 +241,16 @@ export const OnlineView: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
+    fetch('/api/health')
+      .then(async (res) => {
+        if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) {
+          setBackendAvailable(false);
+          return;
+        }
+        const data = await res.json();
+        setBackendAvailable(Boolean(data?.ok));
+      })
+      .catch(() => setBackendAvailable(false));
     fetchBoardData();
   }, [fetchBoardData]);
 
@@ -231,9 +275,10 @@ export const OnlineView: React.FC<Props> = ({
           const data = await res.json();
           onSessionChangeRef.current({ token, player: data.player });
           setNickname(data.player.nickname);
+          setFavTeamId(data.player.favoriteTeamId || 'flamengo');
           setSelectedTeamId(data.player.favoriteTeamId || 'flamengo');
           setNoticeMsg(`Conectado como ${data.player.nickname}!`);
-          fetchBoardData();
+          fetchBoardData(token);
         }
       })
       .catch(() => {});
@@ -264,8 +309,9 @@ export const OnlineView: React.FC<Props> = ({
           const data = await res.json();
           onSessionChangeRef.current({ token, player: data.player });
           setNickname(data.player.nickname);
+          setFavTeamId(data.player.favoriteTeamId || 'flamengo');
           setSelectedTeamId(data.player.favoriteTeamId || 'flamengo');
-          fetchBoardData();
+          fetchBoardData(token);
         }
       } catch {
         // User can retry via sign-in button
@@ -392,6 +438,12 @@ export const OnlineView: React.FC<Props> = ({
         if (type === 'authed') {
           backoffMs = 1000;
           setOpenRooms((msg.rooms as RoomStateView[]) || []);
+          if (Array.isArray(msg.onlinePlayers)) {
+            setOnlinePlayers(msg.onlinePlayers as OnlinePresencePlayer[]);
+          }
+          if (Array.isArray(msg.presenceEvents)) {
+            setPresenceEvents(msg.presenceEvents as OnlinePresenceEvent[]);
+          }
           setErrorMsg('');
           if (activeRoomCodeRef.current) {
             ws.send(JSON.stringify({ type: 'rejoin_room', code: activeRoomCodeRef.current }));
@@ -409,6 +461,13 @@ export const OnlineView: React.FC<Props> = ({
           }
         } else if (type === 'rooms_list') {
           setOpenRooms((msg.rooms as RoomStateView[]) || []);
+        } else if (type === 'presence_update') {
+          if (Array.isArray(msg.onlinePlayers)) {
+            setOnlinePlayers(msg.onlinePlayers as OnlinePresencePlayer[]);
+          }
+          if (Array.isArray(msg.presenceEvents)) {
+            setPresenceEvents(msg.presenceEvents as OnlinePresenceEvent[]);
+          }
         } else if (type === 'matchmaking_waiting') {
           setMatchmakingWaiting(true);
           setMatchmakingPos(Number(msg.position) || 1);
@@ -490,8 +549,29 @@ export const OnlineView: React.FC<Props> = ({
 
     connectWs();
 
+    const handleResume = () => {
+      if (disposed || !sessionRef.current?.token) return;
+      if (document.visibilityState === 'hidden') return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        backoffMs = 1000;
+        connectWs();
+      } else if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'ping' }));
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleResume);
+
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleResume);
       if (pingInterval !== null) window.clearInterval(pingInterval);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       wsRef.current?.close();
@@ -563,12 +643,48 @@ export const OnlineView: React.FC<Props> = ({
     }
   };
 
-  const handleUpdateNickname = async () => {
-    if (!session || nickname.trim().length < 2) return;
+  const handleDeviceSignIn = async () => {
+    setErrorMsg('');
+    setAuthLoading(true);
+    try {
+      const cleanNick =
+        nickname.trim() || `Craque${Math.floor(100 + Math.random() * 900)}`;
+      const res = await fetch('/api/online/device-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nickname: cleanNick,
+          favoriteTeamId: favTeamId
+        })
+      });
+      const isJson = res.headers.get('content-type')?.includes('application/json');
+      const data = isJson ? await res.json() : null;
+      if (!res.ok || !data?.token || !data?.player) {
+        setErrorMsg(
+          data?.error ||
+            'Servidor multiplayer indisponível neste endereço. Acesse pela URL oficial do app.'
+        );
+      } else {
+        onSessionChange({ token: data.token, player: data.player });
+        setNickname(data.player.nickname);
+        setFavTeamId(data.player.favoriteTeamId || favTeamId || 'flamengo');
+        setSelectedTeamId(data.player.favoriteTeamId || favTeamId || 'flamengo');
+        setNoticeMsg(`Conectado como ${data.player.nickname}!`);
+        fetchBoardData(data.token);
+      }
+    } catch {
+      setErrorMsg('Não foi possível conectar ao servidor online agora.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const saveAccountProfile = async (nextNickname: string, nextFavTeamId: string, customNotice?: string) => {
+    if (!session || nextNickname.trim().length < 2) return;
     setProfileSaving(true);
     setErrorMsg('');
     try {
-      const freshToken = (await auth.currentUser?.getIdToken()) || session.token;
+      const freshToken = (await auth.currentUser?.getIdToken().catch(() => null)) || session.token;
       const res = await fetch('/api/online/profile', {
         method: 'POST',
         headers: {
@@ -576,23 +692,28 @@ export const OnlineView: React.FC<Props> = ({
           Authorization: `Bearer ${freshToken}`
         },
         body: JSON.stringify({
-          nickname: nickname.trim(),
-          favoriteTeamId: selectedTeamId
+          nickname: nextNickname.trim(),
+          favoriteTeamId: nextFavTeamId
         })
       });
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data.error || 'Não foi possível salvar o apelido.');
+        setErrorMsg(data.error || 'Não foi possível salvar os dados da conta.');
       } else {
         onSessionChange({ token: freshToken, player: data.player });
-        setNoticeMsg(`Apelido atualizado para ${data.player.nickname}!`);
-        fetchBoardData();
+        setFavTeamId(data.player.favoriteTeamId || nextFavTeamId);
+        setNoticeMsg(customNotice || `Perfil atualizado: ${data.player.nickname}!`);
+        fetchBoardData(freshToken);
       }
     } catch {
       setErrorMsg('Erro ao atualizar perfil.');
     } finally {
       setProfileSaving(false);
     }
+  };
+
+  const handleUpdateNickname = async () => {
+    await saveAccountProfile(nickname, favTeamId || selectedTeamId);
   };
 
   const sendWs = (payload: Record<string, unknown>) => {
@@ -654,9 +775,11 @@ export const OnlineView: React.FC<Props> = ({
   };
 
   const handleLogout = async () => {
-    sendWs({ type: 'leave_room' });
+    sendWs({ type: 'logout' });
     setRoom(null);
     setRole(null);
+    setOnlinePlayers([]);
+    setPresenceEvents([]);
     await signOut(auth).catch(() => {});
     onSessionChange(null);
   };
@@ -728,6 +851,7 @@ export const OnlineView: React.FC<Props> = ({
         {(
           [
             ['lobby', 'Salas Online (1v1)'],
+            ['account', session ? `Minha Conta (${onlinePlayers.length} online)` : 'Minha Conta'],
             ['ranking', `Ranking Global (${leaderboard.length})`],
             ['history', `Últimas Partidas (${history.length})`]
           ] as const
@@ -759,45 +883,66 @@ export const OnlineView: React.FC<Props> = ({
                   <h3 className="font-display text-lg font-black text-amber-300 uppercase">
                     Entrar no Modo Online
                   </h3>
+                  {!backendAvailable && (
+                    <div className="bg-amber-950/70 border border-amber-400/40 rounded-xl px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                      Este endereço não está conectado ao servidor multiplayer em tempo real. Para jogar online em qualquer dispositivo, abra pelo link oficial do app.
+                    </div>
+                  )}
+                  {joinCode && (
+                    <div className="bg-emerald-950/75 border border-emerald-400/40 rounded-xl px-3 py-2 text-xs font-bold text-emerald-200">
+                      Convite para a sala <span className="font-mono text-amber-300">{joinCode}</span> pronto — entre abaixo para conectar direto!
+                    </div>
+                  )}
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Entre com sua conta Google para salvar seu ELO, histórico e jogar salas 1v1 contra amigos no celular ou PC.
+                    Jogue 1v1 contra amigos no celular ou PC usando entrada rápida por apelido (qualquer dispositivo) ou sua conta Google.
                   </p>
                   <input
                     type="text"
                     maxLength={18}
                     value={nickname}
                     onChange={(e) => setNickname(e.target.value)}
-                    placeholder="Apelido opcional (ex: CraqueBR)"
+                    placeholder="Seu apelido (ex: CraqueBR)"
                     className="w-full bg-slate-950 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white"
                   />
                 </div>
 
-                <button
-                  type="button"
-                  disabled={authLoading}
-                  onClick={handleGoogleSignIn}
-                  className="w-full min-h-[48px] px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-sm font-black text-slate-950 cursor-pointer shadow-lg flex items-center justify-center gap-2.5 transition"
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                    />
-                  </svg>
-                  {authLoading ? 'Conectando...' : 'Entrar com Google'}
-                </button>
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={authLoading || !backendAvailable}
+                    onClick={handleDeviceSignIn}
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 disabled:opacity-50 text-sm font-black uppercase text-slate-950 cursor-pointer shadow-lg flex items-center justify-center gap-2 transition"
+                  >
+                    {authLoading ? 'Conectando...' : 'Entrar Rápido (Qualquer Dispositivo) →'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={authLoading || !backendAvailable}
+                    onClick={handleGoogleSignIn}
+                    className="w-full min-h-[44px] px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs sm:text-sm font-extrabold text-slate-950 cursor-pointer shadow flex items-center justify-center gap-2.5 transition"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    {authLoading ? 'Conectando...' : 'Entrar com Google'}
+                  </button>
+                </div>
               </div>
 
               {(() => {
@@ -1295,6 +1440,297 @@ export const OnlineView: React.FC<Props> = ({
         </div>
       )}
 
+      {tab === 'account' && (
+        <div className="space-y-4">
+          {!session ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 bg-slate-900/75 border border-white/10 rounded-2xl p-5">
+              <div className="space-y-3.5 flex flex-col justify-between">
+                <div className="space-y-2.5">
+                  <h3 className="font-display text-lg font-black text-amber-300 uppercase">
+                    Entre na sua Conta para Ver Atividade
+                  </h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Conecte-se com seu apelido ou conta Google para gerenciar seu perfil e acompanhar ao vivo quem entrou ou saiu do jogo.
+                  </p>
+                  <input
+                    type="text"
+                    maxLength={18}
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                    placeholder="Seu apelido (ex: CraqueBR)"
+                    className="w-full bg-slate-950 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white"
+                  />
+                </div>
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={authLoading || !backendAvailable}
+                    onClick={handleDeviceSignIn}
+                    className="w-full min-h-[46px] px-4 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 disabled:opacity-50 text-sm font-black uppercase text-slate-950 cursor-pointer shadow-lg flex items-center justify-center gap-2 transition"
+                  >
+                    {authLoading ? 'Conectando...' : 'Entrar Rápido (Qualquer Dispositivo) →'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authLoading || !backendAvailable}
+                    onClick={handleGoogleSignIn}
+                    className="w-full min-h-[42px] px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs sm:text-sm font-extrabold text-slate-950 cursor-pointer shadow flex items-center justify-center gap-2.5 transition"
+                  >
+                    {authLoading ? 'Conectando...' : 'Entrar com Google'}
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const favClub = TEAMS.find((t) => t.id === favTeamId) || TEAMS[0];
+                return (
+                  <div className="space-y-3 flex flex-col justify-between">
+                    <div className="text-xs font-extrabold uppercase text-cyan-300">
+                      Clube do Coração
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCrestPickerMode('fav')}
+                      className="w-full bg-slate-950/90 hover:bg-slate-900 border-2 border-amber-400/40 hover:border-amber-400 rounded-2xl p-4 flex items-center gap-4 text-left cursor-pointer transition shadow-lg"
+                    >
+                      <ClubCrest team={favClub} className="w-16 h-16 shrink-0" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-base font-black text-white truncate">{favClub.name}</span>
+                          <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[11px] font-black font-mono">
+                            {favClub.ovr}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-extrabold text-amber-300">
+                          Toque para escolher escudo →
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+          ) : (
+            <>
+              {/* Account Summary & Profile Editor */}
+              {(() => {
+                const favClub = TEAMS.find((t) => t.id === (favTeamId || session.player.favoriteTeamId)) || TEAMS[0];
+                return (
+                  <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                    <div className="lg:col-span-5 flex items-center gap-3.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setCrestPickerMode('fav')}
+                        title="Trocar Clube do Coração"
+                        className="shrink-0 p-1.5 rounded-xl bg-slate-950 border border-white/15 hover:border-amber-400 cursor-pointer transition"
+                      >
+                        <ClubCrest team={favClub} className="w-12 h-12" />
+                      </button>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">Sua Conta Online</div>
+                        <div className="text-lg font-black text-white truncate">{session.player.nickname}</div>
+                        <div className="text-xs text-slate-400 font-mono tabular-nums">
+                          ELO <strong className="text-amber-300">{session.player.elo}</strong> · {session.player.wins}V{' '}
+                          {session.player.draws}E {session.player.losses}D · Gols {session.player.goalsFor}:
+                          {session.player.goalsAgainst}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-7 flex flex-wrap items-center gap-2 lg:justify-end">
+                      <input
+                        type="text"
+                        maxLength={18}
+                        value={nickname}
+                        onChange={(e) => setNickname(e.target.value)}
+                        placeholder="Novo apelido..."
+                        className="flex-1 min-w-[160px] max-w-[220px] bg-slate-950 border border-white/15 rounded-lg px-3 py-2 text-xs font-bold text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={profileSaving || nickname.trim().length < 2}
+                        onClick={() => saveAccountProfile(nickname, favTeamId || session.player.favoriteTeamId)}
+                        className="min-h-[36px] px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-xs font-black text-slate-950 cursor-pointer"
+                      >
+                        {profileSaving ? 'Salvando...' : 'Salvar Apelido'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCrestPickerMode('fav')}
+                        className="min-h-[36px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-bold text-amber-300 cursor-pointer"
+                      >
+                        Trocar Escudo
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Online Players Right Now */}
+                <div className="lg:col-span-5 bg-slate-900/75 border border-white/10 rounded-xl p-4 space-y-3">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                      Jogadores Online Agora ({onlinePlayers.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => fetchBoardData()}
+                      className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                    >
+                      Atualizar
+                    </button>
+                  </div>
+
+                  {onlinePlayers.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-6 text-center">
+                      Nenhum jogador conectado no momento.
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                      {onlinePlayers.map((p) => {
+                        const club = TEAMS.find((t) => t.id === p.favoriteTeamId) || TEAMS[0];
+                        const isMe = p.playerId === session.player.id;
+                        const statusLabel =
+                          p.status === 'playing'
+                            ? p.roomCode
+                              ? `Em Partida (${p.roomCode})`
+                              : 'Em Partida'
+                            : p.status === 'room'
+                              ? `Na Sala ${p.roomCode || ''}`
+                              : 'No Lobby';
+                        return (
+                          <div
+                            key={p.playerId}
+                            className={`rounded-lg px-3 py-2 border flex items-center justify-between gap-2.5 text-xs ${
+                              isMe
+                                ? 'bg-emerald-950/45 border-emerald-400/35'
+                                : 'bg-slate-950/80 border-white/10'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ClubCrest team={club} className="w-6 h-6 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-bold text-white truncate">
+                                  {p.nickname} {isMe && <span className="text-emerald-300">(Você)</span>}
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-mono">ELO {p.elo}</div>
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shrink-0 border ${
+                                p.status === 'playing'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-400/30'
+                                  : p.status === 'room'
+                                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30'
+                                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                              }`}
+                            >
+                              {statusLabel}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Join / Leave Feed */}
+                <div className="lg:col-span-7 bg-slate-900/75 border border-white/10 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                      Quem Entrou ou Saiu do Jogo
+                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      {(
+                        [
+                          ['all', 'Todos'],
+                          ['joined', 'Entraram'],
+                          ['left', 'Saíram']
+                        ] as const
+                      ).map(([fId, fLabel]) => (
+                        <button
+                          key={fId}
+                          type="button"
+                          onClick={() => setPresenceFilter(fId)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold cursor-pointer transition ${
+                            presenceFilter === fId
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'bg-slate-950 text-slate-300 border border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          {fLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const filteredEvents = presenceEvents.filter(
+                      (ev) => presenceFilter === 'all' || ev.event === presenceFilter
+                    );
+                    if (filteredEvents.length === 0) {
+                      return (
+                        <p className="text-xs text-slate-400 py-8 text-center">
+                          Nenhuma entrada ou saída registrada ainda nesta sessão do servidor.
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                        {filteredEvents.map((ev) => {
+                          const club = TEAMS.find((t) => t.id === ev.favoriteTeamId) || TEAMS[0];
+                          const joined = ev.event === 'joined';
+                          const timeStr = new Date(ev.ts).toLocaleTimeString('pt-BR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit'
+                          });
+                          return (
+                            <div
+                              key={ev.id}
+                              className="bg-slate-950/85 border border-white/10 rounded-lg px-3 py-2 flex items-center justify-between gap-3 text-xs tabular-nums"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-black uppercase shrink-0 border ${
+                                    joined
+                                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                                      : 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                                  }`}
+                                >
+                                  {joined ? 'Entrou' : 'Saiu'}
+                                </span>
+                                <ClubCrest team={club} className="w-5 h-5 shrink-0" />
+                                <span className="font-bold text-white truncate">
+                                  {ev.nickname}
+                                  {ev.playerId === session.player.id && (
+                                    <span className="text-cyan-300 font-normal"> (Você)</span>
+                                  )}
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                  {joined ? 'entrou no jogo' : 'saiu do jogo'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono text-slate-400">
+                                <span>ELO {ev.elo}</span>
+                                <span className="text-slate-500">·</span>
+                                <span className="text-slate-300">{timeStr}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       <TeamPickerModal
         open={crestPickerMode !== null}
         title={crestPickerMode === 'fav' ? 'Escolher Clube do Coração' : 'Escolher Clube com Escudos (FIFA)'}
@@ -1310,6 +1746,13 @@ export const OnlineView: React.FC<Props> = ({
           setSelectedLeagueId(lid);
           if (crestPickerMode === 'fav') {
             setFavTeamId(team.id);
+            if (session) {
+              saveAccountProfile(
+                nickname.trim() || session.player.nickname,
+                team.id,
+                `Clube do coração alterado para ${team.name}!`
+              );
+            }
           } else {
             setSelectedTeamId(team.id);
             if (room) sendWs({ type: 'update_setup', teamId: team.id });

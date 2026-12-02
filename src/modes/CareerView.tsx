@@ -440,6 +440,21 @@ export const CareerView: React.FC<Props> = ({
     if (playerSave) localStorage.setItem(STORAGE_PLAYER_KEY, JSON.stringify(playerSave));
   }, [playerSave]);
 
+  useEffect(() => {
+    const syncFromStorage = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_PLAYER_KEY);
+        if (!raw) return;
+        const parsed = sanitizePlayerSave(JSON.parse(raw));
+        if (parsed) setPlayerSave(parsed);
+      } catch {
+        // Ignore parse errors
+      }
+    };
+    window.addEventListener('brfc_career_sync', syncFromStorage);
+    return () => window.removeEventListener('brfc_career_sync', syncFromStorage);
+  }, []);
+
   const activeMgrClubId = managerSave?.teamId || '';
   const activeMgrBudget = managerSave?.budget || 0;
   const activeMgrOwnedNames = useMemo(() => {
