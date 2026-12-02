@@ -255,7 +255,7 @@ export const MobileControls: React.FC<Props> = ({ touchRef, hasBall, isSetPiece 
               : 'bg-slate-800/85 border-white/50 text-amber-300'
           }`}
         >
-          Cortar
+          {hasBall ? 'Drible' : 'Cortar'}
         </button>
 
         <button

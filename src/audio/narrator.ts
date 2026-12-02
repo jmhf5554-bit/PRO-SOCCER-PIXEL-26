@@ -30,8 +30,9 @@ class MatchNarrator {
       }
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'pt-BR';
-      utter.rate = priority ? 1.18 : 1.1;
-      utter.pitch = priority ? 1.2 : 1.05;
+      const jitter = (Math.random() - 0.5) * 0.08;
+      utter.rate = (priority ? 1.2 : 1.1) + jitter;
+      utter.pitch = (priority ? 1.22 : 1.04) + jitter;
       utter.volume = 0.72;
       const voices = window.speechSynthesis.getVoices();
       const ptVoice = voices.find((v) => v.lang.toLowerCase().startsWith('pt'));

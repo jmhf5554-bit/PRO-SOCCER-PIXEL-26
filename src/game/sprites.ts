@@ -536,50 +536,36 @@ function paintPixelHair(
   switch (player.hair) {
     case 'platinum_fade':
     case 'silver_fade': {
-      // Top spiky/swept fade
       g.rect(hx - 4, hy - 6, 8, 2, hc);
       g.rect(hx - 3, hy - 7, 6, 1, hh);
       g.rect(hx + dir * 1, hy - 5, 3, 1, '#ffffff');
-      // Back & temple fade
       g.rect(hx + backSign * 5, hy - 4, 2, 3, hs);
       break;
     }
     case 'platinum_curly':
     case 'curly_afro':
     case 'curly_tips': {
-      // Big fluffy retro curly dome (matching afro/curly look in reference)
       g.rect(hx - 5, hy - 7, 10, 3, hc);
       g.rect(hx - 4, hy - 8, 8, 2, player.hair === 'curly_tips' ? '#fde047' : hh);
       g.rect(hx + backSign * 6, hy - 5, 2, 5, hc);
-      g.set(hx + backSign * 6, hy - 6, hs);
-      g.set(hx + dir * 4, hy - 6, hs);
-      // Curly fringe over forehead
-      g.set(hx + dir * 2, hy - 4, hc);
-      g.set(hx + dir * 4, hy - 4, hh);
       break;
     }
     case 'dreads': {
       g.rect(hx - 5, hy - 7, 10, 3, hc);
       g.rect(hx - 3, hy - 8, 6, 1, hh);
       g.rect(hx + backSign * 6, hy - 4, 2, 7, hc);
-      g.rect(hx + backSign * 5, hy - 2, 1, 5, hs);
-      g.set(hx + dir * 3, hy - 4, hs);
       break;
     }
     case 'mohawk': {
       g.rect(hx - 1, hy - 9, 3, 5, hc);
       g.rect(hx, hy - 9, 2, 2, hh);
-      g.rect(hx - 2, hy - 6, 4, 1, hs);
       break;
     }
     case 'shaggy': {
-      // Messy mop-top bangs & long back hair (classic chibi striker look)
       g.rect(hx - 5, hy - 7, 10, 3, hc);
       g.rect(hx - 4, hy - 8, 7, 1, hh);
       g.rect(hx - 4, hy - 4, 9, 1, hc);
-      g.set(hx + dir * 4, hy - 3, hs);
       g.rect(hx + backSign * 6, hy - 4, 2, 6, hc);
-      g.rect(hx + backSign * 5, hy - 2, 1, 4, hs);
       break;
     }
     case 'bald': {
@@ -590,7 +576,6 @@ function paintPixelHair(
     case 'short_parted':
     case 'short_fade':
     default: {
-      // Classic 16-bit swept hair + bangs
       g.rect(hx - 5, hy - 6, 10, 2, hc);
       g.rect(hx - 4, hy - 7, 7, 1, hh);
       g.rect(hx + backSign * 5, hy - 4, 2, 4, hs);
@@ -610,24 +595,18 @@ function paintPixelHead(
   action: SpriteOpts['action']
 ) {
   const backSign = -dir;
-  // Big expressive chibi head (11x9 rounded pixel shape)
   g.rect(hx - 4, hy - 5, 8, 9, skin.base);
   g.rect(hx - 5, hy - 4, 10, 7, skin.base);
-  // Subtle forehead/cheek highlight & chin/back jaw shade
   g.rect(hx + dir * 1 - 1, hy - 4, 3, 1, skin.highlight);
   g.rect(hx - 4, hy + 3, 8, 1, skin.shade);
   g.rect(hx + backSign * 5, hy - 2, 1, 4, skin.shade);
-  // Back-side cute ear pixel
   g.rect(hx + backSign * 6, hy - 1, 1, 2, skin.shade);
 
-  // Beard / mustache
   if (player.beard) {
     g.rect(hx - 3, hy + 2, 7, 2, '#271a14');
     g.rect(hx + dir * 1, hy + 1, 4, 1, '#271a14');
-    g.set(hx + backSign * 4, hy + 1, '#271a14');
   }
 
-  // Expressive 2x2 cartoon eyes (white sclera + dark pupil facing dir)
   const frontEyeX = dir > 0 ? hx + 2 : hx - 3;
   const innerEyeX = dir > 0 ? hx - 1 : hx;
   const scleraFrontX = dir > 0 ? frontEyeX : frontEyeX + 1;
@@ -635,35 +614,27 @@ function paintPixelHead(
   const scleraInnerX = dir > 0 ? innerEyeX : innerEyeX + 1;
   const pupilInnerX = dir > 0 ? innerEyeX + 1 : innerEyeX;
 
-  // Inner eye
   g.set(scleraInnerX, hy - 1, '#ffffff');
   g.set(scleraInnerX, hy, '#ffffff');
   g.set(pupilInnerX, hy - 1, '#0f172a');
   g.set(pupilInnerX, hy, '#0f172a');
-  // Front eye
   g.set(scleraFrontX, hy - 1, '#ffffff');
   g.set(scleraFrontX, hy, '#ffffff');
   g.set(pupilFrontX, hy - 1, '#0f172a');
   g.set(pupilFrontX, hy, '#0f172a');
 
-  // Dynamic expression on celebrate / kick
   if (action === 'celebrate') {
     g.rect(hx + dir * 1, hy + 2, 2, 1, '#ffffff');
     g.set(hx + dir * 2, hy + 3, '#7f1d1d');
-  } else if (action === 'kick' || action === 'volley') {
-    g.rect(innerEyeX, hy - 2, 2, 1, '#1e293b');
-    g.rect(frontEyeX, hy - 2, 2, 1, '#1e293b');
   }
 
-  // Hair on top
   paintPixelHair(g, hx, hy, player, dir);
-
-  // Optional headband
   if (player.headband) {
     g.rect(hx - 5, hy - 4, 10, 1, player.headband);
   }
 }
 
+// ==================== CLASSIC 32x34 16-BIT BRFC PIXEL ATHLETE ====================
 function paintPixelTorso(
   g: PixelGrid,
   tx: number,
@@ -691,31 +662,29 @@ function paintPixelTorso(
           if (dx === 1 || dx === 6) col = shirtC3;
           if (dx === 3 || dx === 4) col = shirtC2;
         } else if (k.pattern === 'chest_band') {
-          if (dy === 1 || dy === 2) col = shirtC2;
+          if (dy === 2) col = shirtC2;
           if (dy === 3) col = '#ffffff';
           if (dy === 4) col = shirtC3;
         } else if (k.pattern === 'sash') {
-          if (Math.abs(dx - dy) <= 1) col = shirtC2;
-        } else if (dy === 0) {
-          col = shirtC2;
+          if (Math.abs(dx - dy - 1) <= 1) col = shirtC2;
         }
       } else if (!isGK && !isRef && useAway) {
         if (dy === 2 || dy === 3) col = shirtC2;
-      } else {
-        if (dy === 0) col = shirtC2;
       }
 
+      const r = buildColorRamp(col);
+      if (dy === 0 && dx >= 1 && dx <= w - 2) col = r.highlight;
+      else if (dx === w - 1 || dy === h - 1) col = r.shadow;
+      else col = r.base;
       g.set(tx + dx, ty + dy, col);
     }
   }
-  // Collar & chest crest accent
-  g.rect(tx + Math.floor(w / 2) - 1, ty, 2, 1, shirtC2);
-  if (!isRef) {
-    g.set(tx + w - 2, ty + 2, shirtC2);
-  }
+  // Collar V trim
+  g.rect(tx + Math.floor(w / 2) - 1, ty, 3, 1, shirtC2);
+  g.set(tx + Math.floor(w / 2), ty + 1, shirtC2);
 }
 
-// High-Craft 16-Bit Chibi Pixel Athlete Sprite Renderer
+// 16-Bit Pixel Art Player Sprite Renderer
 export function drawHDPlayerSprite(
   ctx: CanvasRenderingContext2D,
   px: number,
@@ -745,18 +714,18 @@ export function drawHDPlayerSprite(
   // Crisp Pixel Ground Shadow
   if (opts.shadow) {
     ctx.fillStyle = 'rgba(6, 22, 14, 0.44)';
-    const sw = Math.round(16 * s);
-    const sh = Math.round(4 * s);
-    ctx.fillRect(Math.round(px - sw / 2 + 1 * s), Math.round(py - 1 * s), sw, sh);
-    ctx.fillRect(Math.round(px - sw / 3 + 1 * s), Math.round(py - 2 * s), Math.round((sw * 2) / 3), sh + 1);
+    const sw = Math.round(14 * s);
+    const sh = Math.round(3 * s);
+    ctx.fillRect(Math.round(px - sw / 2), Math.round(py - 1 * s), sw, sh);
+    ctx.fillRect(Math.round(px - sw / 3), Math.round(py - 2 * s), Math.round((sw * 2) / 3), sh + 1);
   }
 
   const celebrateVariant = opts.celebrateVariant || 'siuuu';
-  const cacheKey = `chibi2|${team.id}|${useAway ? 1 : 0}|${player.num}|${player.skin}|${player.hair}|${player.hairColor}|${player.beard ? 1 : 0}|${player.headband || ''}|${player.boots}|${isGK ? 1 : 0}|${isRef ? 1 : 0}|${action}|${animSlot}|${dir}|${action === 'dive' ? diveDir : 0}|${action === 'celebrate' ? celebrateVariant : ''}`;
+  const cacheKey = `classic32|${team.id}|${useAway ? 1 : 0}|${player.num}|${player.skin}|${player.hair}|${player.hairColor}|${player.beard ? 1 : 0}|${player.headband || ''}|${player.boots}|${isGK ? 1 : 0}|${isRef ? 1 : 0}|${action}|${animSlot}|${dir}|${action === 'dive' ? diveDir : 0}|${action === 'celebrate' ? celebrateVariant : ''}`;
   let cached = playerFrameCache.get(cacheKey);
 
-  const gridW = 30;
-  const gridH = 30;
+  const gridW = 32;
+  const gridH = 34;
 
   if (!cached) {
     const skin = SKIN_TONES[player.skin] || SKIN_TONES.olive;
@@ -775,98 +744,74 @@ export function drawHDPlayerSprite(
 
     const g = new PixelGrid(gridW, gridH);
 
-    const drawLegPix = (hipX: number, hipY: number, footX: number, footY: number, isBack: boolean) => {
-      const midX = Math.round((hipX + footX) / 2);
-      const midY = Math.round((hipY + footY) / 2);
-      g.line(hipX, hipY, midX, midY, isBack ? skin.shade : skin.base, 2);
-      g.line(midX, midY, footX, footY - 1, isBack ? socksRamp.shadow : socksRamp.base, 2);
-      g.rect(midX, midY, 2, 1, isBack ? socksRamp.base : shirtC2);
-      const bx = footX + (dir > 0 ? 0 : -2);
-      g.rect(bx, footY, 4, 2, isBack ? bootsRamp.shadow : bootsRamp.base);
-      g.set(bx + (dir > 0 ? 3 : 0), footY, bootsRamp.highlight);
+    const drawLeg = (hipX: number, hipY: number, footX: number, footY: number, isBack: boolean) => {
+      const kneeX = Math.round((hipX + footX) * 0.5);
+      const kneeY = Math.round((hipY + footY) * 0.5) - 1;
+      g.line(hipX, hipY, kneeX, kneeY, isBack ? shortsRamp.shadow : shortsRamp.base, 2);
+      g.rect(kneeX, kneeY, 2, 2, isBack ? skin.shade : skin.base);
+      g.line(kneeX, kneeY + 1, footX, footY - 1, isBack ? socksRamp.shadow : socksRamp.base, 2);
+      const bx = dir > 0 ? footX : footX - 2;
+      g.rect(bx, footY - 1, 4, 2, isBack ? bootsRamp.shadow : bootsRamp.base);
+      g.set(bx + (dir > 0 ? 3 : 0), footY - 1, bootsRamp.highlight);
     };
 
-    const drawArmPix = (sx: number, sy: number, hx: number, hy: number, isBack: boolean) => {
-      const mx = Math.round(sx + (hx - sx) * 0.48);
-      const my = Math.round(sy + (hy - sy) * 0.48);
+    const drawArm = (sx: number, sy: number, hx: number, hy: number, isBack: boolean) => {
+      const mx = Math.round((sx + hx) * 0.5);
+      const my = Math.round((sy + hy) * 0.5);
       g.line(sx, sy, mx, my, isBack ? shirtRamp.shadow : shirtRamp.base, 2);
       g.line(mx, my, hx, hy, isBack ? skin.shade : skin.base, 2);
       if (isGK) {
         g.rect(hx - 1, hy - 1, 3, 3, '#f8fafc');
         g.set(hx, hy, '#38bdf8');
+      } else {
+        g.rect(hx, hy, 2, 2, isBack ? skin.shade : skin.base);
       }
-    };
-
-    const paintShorts = (sx: number, sy: number, sw: number, sh: number) => {
-      g.rect(sx, sy, sw, sh, shortsRamp.base);
     };
 
     if (action === 'dive') {
       const d = diveDir;
-      const bodyX = d > 0 ? 11 : 13;
-      const bodyY = 16;
+      const bodyX = d > 0 ? 12 : 16;
+      const bodyY = 18;
       if (d > 0) {
-        drawLegPix(bodyX - 2, bodyY + 2, bodyX - 8, bodyY + 4, true);
-        drawLegPix(bodyX - 2, bodyY + 4, bodyX - 7, bodyY + 5, false);
-        paintShorts(bodyX - 3, bodyY + 1, 4, 5);
-        paintPixelTorso(g, bodyX + 1, bodyY, 7, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
-        drawArmPix(bodyX + 7, bodyY + 1, bodyX + 14, bodyY - 2, true);
-        drawArmPix(bodyX + 7, bodyY + 4, bodyX + 14, bodyY + 4, false);
-        paintPixelHead(g, bodyX + 9, bodyY - 2, player, skin, 1, action);
+        drawLeg(bodyX - 2, bodyY + 2, bodyX - 9, bodyY + 4, true);
+        drawLeg(bodyX - 1, bodyY + 3, bodyX - 8, bodyY + 6, false);
+        g.rect(bodyX - 4, bodyY + 1, 5, 4, shortsRamp.base);
+        paintPixelTorso(g, bodyX, bodyY, 7, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+        drawArm(bodyX + 6, bodyY + 1, bodyX + 13, bodyY - 2, true);
+        drawArm(bodyX + 6, bodyY + 3, bodyX + 13, bodyY + 3, false);
+        paintPixelHead(g, bodyX + 8, bodyY - 2, player, skin, 1, action);
       } else {
-        drawLegPix(bodyX + 7, bodyY + 2, bodyX + 13, bodyY + 4, true);
-        drawLegPix(bodyX + 7, bodyY + 4, bodyX + 12, bodyY + 5, false);
-        paintShorts(bodyX + 4, bodyY + 1, 4, 5);
+        drawLeg(bodyX + 6, bodyY + 2, bodyX + 13, bodyY + 4, true);
+        drawLeg(bodyX + 5, bodyY + 3, bodyX + 12, bodyY + 6, false);
+        g.rect(bodyX + 3, bodyY + 1, 5, 4, shortsRamp.base);
         paintPixelTorso(g, bodyX - 3, bodyY, 7, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
-        drawArmPix(bodyX - 4, bodyY + 1, bodyX - 10, bodyY - 2, true);
-        drawArmPix(bodyX - 4, bodyY + 4, bodyX - 10, bodyY + 4, false);
+        drawArm(bodyX - 4, bodyY + 1, bodyX - 11, bodyY - 2, true);
+        drawArm(bodyX - 4, bodyY + 3, bodyX - 11, bodyY + 3, false);
         paintPixelHead(g, bodyX - 4, bodyY - 2, player, skin, -1, action);
       }
     } else if (action === 'tackle') {
-      const baseY = 22;
-      const leadDir = dir;
-      drawLegPix(14, baseY + 1, 14 - leadDir * 4, baseY + 4, true);
-      drawLegPix(14 + leadDir * 2, baseY + 1, 14 + leadDir * 9, baseY + 3, false);
-      paintShorts(11, baseY, 7, 3);
-      paintPixelTorso(g, 11 - leadDir * 2, baseY - 5, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
-      drawArmPix(13 - leadDir * 2, baseY - 3, 13 - leadDir * 7, baseY, false);
-      paintPixelHead(g, 14 - leadDir * 3, baseY - 9, player, skin, leadDir, action);
+      const baseY = 25;
+      drawLeg(14, baseY + 1, 14 - dir * 4, baseY + 5, true);
+      drawLeg(16 + dir, baseY + 1, 16 + dir * 10, baseY + 4, false);
+      g.rect(12, baseY, 8, 3, shortsRamp.base);
+      paintPixelTorso(g, 12 - dir * 2, baseY - 6, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+      drawArm(13 - dir * 2, baseY - 4, 13 - dir * 8, baseY, false);
+      paintPixelHead(g, 15 - dir * 3, baseY - 10, player, skin, dir, action);
     } else if (action === 'volley') {
-      const cx = 15;
-      const cy = 17;
-      drawLegPix(cx, cy + 2, cx - dir * 4, cy + 7, true);
-      drawLegPix(cx + dir * 2, cy, cx + dir * 8, cy - 6, false);
-      paintShorts(cx - 4, cy, 8, 3);
-      paintPixelTorso(g, cx - 4 - dir * 2, cy - 5, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
-      drawArmPix(cx - 3 - dir * 2, cy - 3, cx - 7 - dir * 2, cy + 2, true);
-      drawArmPix(cx + 3 - dir * 2, cy - 3, cx + 6 - dir * 2, cy - 6, false);
-      paintPixelHead(g, cx - dir * 5, cy - 9, player, skin, dir, action);
-    } else if (action === 'celebrate' && celebrateVariant === 'slide') {
-      const cx = 15;
-      const hipY = 23;
-      const torsoY = 17;
-      drawLegPix(cx - 2, hipY, cx - dir * 6, 27, true);
-      drawLegPix(cx + 1, hipY, cx + dir * 4, 27, false);
-      paintShorts(cx - 4, hipY - 1, 8, 3);
-      paintPixelTorso(g, cx - 4, torsoY, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
-      drawArmPix(cx - dir * 4, torsoY + 1, cx - dir * 7, torsoY + 5, true);
-      drawArmPix(cx + dir * 4, torsoY + 1, cx + dir * 6, torsoY - 5, false);
-      paintPixelHead(g, cx, torsoY - 5, player, skin, dir, action);
+      const cx = 16;
+      const cy = 20;
+      drawLeg(cx, cy + 2, cx - dir * 3, cy + 9, true);
+      drawLeg(cx + dir * 2, cy, cx + dir * 9, cy - 5, false);
+      g.rect(cx - 4, cy, 8, 4, shortsRamp.base);
+      paintPixelTorso(g, cx - 4 - dir, cy - 6, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+      drawArm(cx - 3 - dir, cy - 4, cx - 7 - dir, cy + 2, true);
+      drawArm(cx + 3 - dir, cy - 4, cx + 6 - dir, cy - 7, false);
+      paintPixelHead(g, cx - dir * 4, cy - 10, player, skin, dir, action);
     } else {
       const runStrides = [3, 0, -3, 0];
       const runBobs = [0, -1, 0, -1];
-      const celBobs =
-        celebrateVariant === 'siuuu'
-          ? [-1, -4, -5, -2]
-          : celebrateVariant === 'dance'
-          ? [0, -2, 0, -2]
-          : [0, -2, -3, -1];
-      const celStrides =
-        celebrateVariant === 'siuuu'
-          ? [3, 4, 3, 2]
-          : celebrateVariant === 'airplane'
-          ? [2, -1, 2, -1]
-          : [2, 0, -2, 0];
+      const celBobs = celebrateVariant === 'dance' ? [0, -2, 0, -2] : [0, -2, -3, -1];
+      const celStrides = celebrateVariant === 'airplane' ? [2, -1, 2, -1] : [2, 0, -2, 0];
 
       const stride =
         action === 'run'
@@ -880,14 +825,14 @@ export function drawHDPlayerSprite(
           : action === 'celebrate'
           ? celBobs[animSlot]
           : 0;
-      const kickFwd = action === 'kick' ? dir * 5 : 0;
+      const kickFwd = action === 'kick' ? dir * 6 : 0;
       const kickUp = action === 'kick' ? -2 : 0;
 
-      const cx = 15;
-      const footY = 26 + (action === 'celebrate' && celebrateVariant === 'siuuu' && animSlot >= 1 && animSlot <= 2 ? -2 : 0);
-      const hipY = 21 + bob;
-      const torsoY = 16 + bob;
-      const headY = 11 + bob + (action === 'celebrate' && celebrateVariant === 'bow' && animSlot % 2 === 1 ? 2 : 0);
+      const cx = 16;
+      const footY = 30;
+      const hipY = 23 + bob;
+      const torsoY = 17 + bob;
+      const headY = 12 + bob + (action === 'celebrate' && celebrateVariant === 'bow' && animSlot % 2 === 1 ? 2 : 0);
 
       let backArmX = cx - dir * 5 - Math.round(stride * 0.7);
       let backArmY = torsoY + 4;
@@ -895,41 +840,47 @@ export function drawHDPlayerSprite(
       let frontArmY = torsoY + 4;
 
       if (action === 'celebrate') {
-        if (celebrateVariant === 'siuuu') {
-          backArmX = cx - 8;
-          backArmY = animSlot === 1 ? torsoY - 4 : torsoY + 4;
-          frontArmX = cx + 8;
-          frontArmY = animSlot === 1 ? torsoY - 4 : torsoY + 4;
-        } else if (celebrateVariant === 'airplane') {
+        if (celebrateVariant === 'airplane') {
           backArmX = cx - 9;
-          backArmY = torsoY + (animSlot % 2 === 0 ? 0 : 2);
+          backArmY = torsoY + (animSlot % 2 === 0 ? 0 : 1);
           frontArmX = cx + 9;
-          frontArmY = torsoY + (animSlot % 2 === 0 ? 2 : 0);
+          frontArmY = torsoY + (animSlot % 2 === 0 ? 1 : 0);
         } else if (celebrateVariant === 'dance') {
-          backArmX = cx - 6;
-          backArmY = animSlot % 2 === 0 ? torsoY - 3 : torsoY + 3;
-          frontArmX = cx + 6;
-          frontArmY = animSlot % 2 === 0 ? torsoY + 3 : torsoY - 3;
+          backArmX = cx - 7;
+          backArmY = animSlot % 2 === 0 ? torsoY - 4 : torsoY + 3;
+          frontArmX = cx + 7;
+          frontArmY = animSlot % 2 === 0 ? torsoY + 3 : torsoY - 4;
         } else if (celebrateVariant === 'heart') {
           backArmX = cx - 2;
           backArmY = torsoY - 5;
           frontArmX = cx + 2;
           frontArmY = torsoY - 5;
-        } else if (celebrateVariant === 'flex') {
-          backArmX = cx - 5;
-          backArmY = torsoY - 2;
-          frontArmX = cx + 5;
-          frontArmY = torsoY - 2;
         } else if (celebrateVariant === 'salute') {
-          backArmX = cx - dir * 4;
+          backArmX = cx - dir * 5;
           backArmY = torsoY + 4;
           frontArmX = cx + dir * 2;
           frontArmY = headY + 1;
-        } else if (celebrateVariant === 'bow') {
-          backArmX = cx - 6;
-          backArmY = torsoY + 4;
-          frontArmX = cx + 6;
-          frontArmY = torsoY + 4;
+        } else if (celebrateVariant === 'slide') {
+          drawLeg(cx - 2, hipY + 3, cx - dir * 6, footY, true);
+          drawLeg(cx + 1, hipY + 3, cx + dir * 4, footY, false);
+          g.rect(cx - 4, hipY + 1, 8, 3, shortsRamp.base);
+          paintPixelTorso(g, cx - 4, torsoY + 2, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+          drawArm(cx - dir * 3, torsoY + 3, cx - dir * 7, torsoY + 6, true);
+          drawArm(cx + dir * 3, torsoY + 3, cx + dir * 6, torsoY - 4, false);
+          paintPixelHead(g, cx, headY + 2, player, skin, dir, 'celebrate');
+          g.addOutline('#0e1522');
+          cached = document.createElement('canvas');
+          g.renderToCanvas(cached);
+          if (playerFrameCache.size >= MAX_FRAME_CACHE) {
+            const oldestKey = playerFrameCache.keys().next().value;
+            if (oldestKey) playerFrameCache.delete(oldestKey);
+          }
+          playerFrameCache.set(cacheKey, cached);
+          const drawW = Math.round(32 * s);
+          const drawH = Math.round(34 * s);
+          ctx.drawImage(cached, Math.round(px - drawW * 0.5), Math.round(py - drawH * 0.9), drawW, drawH);
+          ctx.restore();
+          return;
         } else {
           backArmY = torsoY - 4;
           frontArmY = torsoY - 5;
@@ -937,23 +888,26 @@ export function drawHDPlayerSprite(
       }
 
       // Back arm
-      drawArmPix(cx - dir * 3, torsoY + 1, backArmX, backArmY, true);
+      drawArm(cx - dir * 4, torsoY + 1, backArmX, backArmY, true);
 
-      // Chunky legs & boots
-      drawLegPix(cx - 2, hipY + 1, cx - 2 - stride, footY, true);
-      drawLegPix(cx + 1, hipY + 1, cx + 1 + stride + kickFwd, footY + kickUp, false);
+      // Legs
+      const idleSpread = action === 'idle' ? 1 : 0;
+      drawLeg(cx - 2, hipY, cx - 2 - stride - idleSpread, footY, true);
+      drawLeg(cx + 1, hipY, cx + 1 + stride + idleSpread + kickFwd, footY + kickUp, false);
 
       // Shorts
-      paintShorts(cx - 4, hipY - 1, 8, 3);
+      g.rect(cx - 4, hipY - 1, 8, 4, shortsRamp.base);
+      g.rect(cx + 2, hipY - 1, 2, 4, shortsRamp.shadow);
+      g.set(cx, hipY + 2, '#0e1522');
 
-      // Compact Chibi Torso
+      // Torso
       paintPixelTorso(g, cx - 4, torsoY, 8, 6, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
 
-      // Big Expressive Chibi Head
+      // Classic Pixel Head
       paintPixelHead(g, cx, headY, player, skin, dir, action);
 
       // Front arm
-      drawArmPix(cx + dir * 3, torsoY + 1, frontArmX, frontArmY, false);
+      drawArm(cx + dir * 4, torsoY + 1, frontArmX, frontArmY, false);
     }
 
     g.addOutline('#0e1522');
@@ -967,8 +921,8 @@ export function drawHDPlayerSprite(
     playerFrameCache.set(cacheKey, cached);
   }
 
-  const drawW = Math.round(gridW * s);
-  const drawH = Math.round(gridH * s);
+  const drawW = Math.round(32 * s);
+  const drawH = Math.round(34 * s);
   ctx.drawImage(cached, Math.round(px - drawW * 0.5), Math.round(py - drawH * 0.9), drawW, drawH);
   ctx.restore();
 }

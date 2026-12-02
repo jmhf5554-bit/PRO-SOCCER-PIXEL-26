@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChampionshipTrophy, ClubCrest } from '../components/ClubPreview';
 import { TeamPickerModal } from '../components/TeamPickerModal';
 import { DIFFICULTIES, LEAGUES, TEAMS, isKitClash } from '../data/leagues';
@@ -54,6 +54,8 @@ interface Fixture {
   awayId: string;
   homeGoals?: number;
   awayGoals?: number;
+  penHome?: number;
+  penAway?: number;
 }
 
 interface ScorerEntry {
@@ -93,13 +95,43 @@ function buildRoundRobin(teams: TeamSpec[], doubleRound = false): Fixture[][] {
 
 function simScore(a: TeamSpec, b: TeamSpec, allowDraw = true): [number, number] {
   const diff = (a.ovr - b.ovr) * 0.04;
-  let gA = Math.max(0, Math.round(Math.random() * 2.4 + diff));
-  let gB = Math.max(0, Math.round(Math.random() * 2.1 - diff));
-  if (!allowDraw && gA === gB) {
-    if (a.ovr >= b.ovr ? Math.random() < 0.65 : Math.random() < 0.35) gA++;
-    else gB++;
+  const gA = Math.max(0, Math.round(Math.random() * 2.4 + diff));
+  const gB = Math.max(0, Math.round(Math.random() * 2.1 - diff));
+  if (!allowDraw && gA === gB && Math.random() < 0.45) {
+    return a.ovr >= b.ovr ? [gA + 1, gB] : [gA, gB + 1];
   }
   return [gA, gB];
+}
+
+function resolveKnockoutPenalties(
+  home: TeamSpec,
+  away: TeamSpec
+): { winnerId: string; penHome: number; penAway: number } {
+  const hBias = Math.min(0.84, Math.max(0.68, 0.74 + (home.ovr - away.ovr) * 0.004));
+  const aBias = Math.min(0.84, Math.max(0.68, 0.74 + (away.ovr - home.ovr) * 0.004));
+  let penHome = 0;
+  let penAway = 0;
+  for (let i = 0; i < 5; i++) {
+    if (Math.random() < hBias) penHome++;
+    if (Math.random() < aBias) penAway++;
+  }
+  let guard = 0;
+  while (penHome === penAway && guard < 12) {
+    const hScore = Math.random() < hBias;
+    const aScore = Math.random() < aBias;
+    if (hScore) penHome++;
+    if (aScore) penAway++;
+    guard++;
+  }
+  if (penHome === penAway) {
+    if (Math.random() < 0.5) penHome++;
+    else penAway++;
+  }
+  return {
+    winnerId: penHome > penAway ? home.id : away.id,
+    penHome,
+    penAway
+  };
 }
 
 function calcTable(teams: TeamSpec[], rounds: Fixture[][]): TableRow[] {
@@ -165,6 +197,11 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
   const [finalMatch, setFinalMatch] = useState<Fixture | null>(null);
   const [champion, setChampion] = useState<TeamSpec | null>(null);
   const [scorers, setScorers] = useState<Record<string, ScorerEntry>>({});
+  const [lastPenaltyNote, setLastPenaltyNote] = useState<string>('');
+
+  useEffect(() => {
+    if (!started) setDifficulty(defaultDifficulty);
+  }, [defaultDifficulty, started]);
 
   const compId = compCategory === 'league' ? selectedLeagueId : selectedCupId;
 
@@ -213,6 +250,8 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     }
   };
 
+  const findCompTeam = (id: string) => compTeams.find((t) => t.id === id) || TEAMS.find((t) => t.id === id) || compTeams[0];
+
   const startCompetition = () => {
     setRoundIdx(0);
     setR16Matches([]);
@@ -221,6 +260,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     setFinalMatch(null);
     setChampion(null);
     setScorers({});
+    setLastPenaltyNote('');
 
     if (compMeta.format === 'league') {
       setRounds(buildRoundRobin(compTeams, compTeams.length <= 4));
@@ -305,13 +345,28 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
       const winners: string[] = [];
       const played = cur.map((m) => {
         if (m.homeGoals !== undefined && m.awayGoals !== undefined) {
-          winners.push(m.homeGoals >= m.awayGoals ? m.homeId : m.awayId);
+          if (m.homeGoals > m.awayGoals) winners.push(m.homeId);
+          else if (m.awayGoals > m.homeGoals) winners.push(m.awayId);
+          else if (m.penHome !== undefined && m.penAway !== undefined) {
+            winners.push(m.penHome > m.penAway ? m.homeId : m.awayId);
+          } else {
+            const pens = resolveKnockoutPenalties(findCompTeam(m.homeId), findCompTeam(m.awayId));
+            winners.push(pens.winnerId);
+            return { ...m, penHome: pens.penHome, penAway: pens.penAway };
+          }
           return m;
         }
-        const [g1, g2] = simScore(compTeams.find((t) => t.id === m.homeId)!, compTeams.find((t) => t.id === m.awayId)!, false);
+        const homeT = findCompTeam(m.homeId);
+        const awayT = findCompTeam(m.awayId);
+        const [g1, g2] = simScore(homeT, awayT, true);
         recordMatchGoals(accScorers, m.homeId, g1);
         recordMatchGoals(accScorers, m.awayId, g2);
-        winners.push(g1 >= g2 ? m.homeId : m.awayId);
+        if (g1 === g2) {
+          const pens = resolveKnockoutPenalties(homeT, awayT);
+          winners.push(pens.winnerId);
+          return { ...m, homeGoals: g1, awayGoals: g2, penHome: pens.penHome, penAway: pens.penAway };
+        }
+        winners.push(g1 > g2 ? m.homeId : m.awayId);
         return { ...m, homeGoals: g1, awayGoals: g2 };
       });
 
@@ -331,7 +386,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
         setQfMatches(builtQf);
         setSemiMatches(builtSemi);
         setFinalMatch(builtFinal);
-        setChampion(compTeams.find((t) => t.id === winners[0])!);
+        setChampion(findCompTeam(winners[0]));
         setStage('done');
         break;
       }
@@ -341,9 +396,10 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
   const playNextFixture = () => {
     const fx = findNextUserFixture();
     if (!fx) return;
+    setLastPenaltyNote('');
     const isHome = fx.homeId === userTeam.id;
     const oppId = isHome ? fx.awayId : fx.homeId;
-    const oppTeam = compTeams.find((t) => t.id === oppId)!;
+    const oppTeam = findCompTeam(oppId);
     const clash = isKitClash(userTeam, oppTeam);
 
     onStartMatch(
@@ -353,7 +409,9 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
         awayTeam: oppTeam,
         homeUseAway: false,
         awayUseAway: clash,
-        difficulty
+        difficulty,
+        isFinal: stage === 'final',
+        competitionLabel: compMeta.name
       },
       (res: MatchResult) => {
         const nextScorers = { ...scorers };
@@ -374,7 +432,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
                       awayGoals: isHome ? res.awayScore : res.homeScore
                     };
                   }
-                  const [g1, g2] = simScore(compTeams.find((t) => t.id === f.homeId)!, compTeams.find((t) => t.id === f.awayId)!);
+                  const [g1, g2] = simScore(findCompTeam(f.homeId), findCompTeam(f.awayId));
                   recordMatchGoals(nextScorers, f.homeId, g1);
                   recordMatchGoals(nextScorers, f.awayId, g2);
                   return { ...f, homeGoals: g1, awayGoals: g2 };
@@ -384,7 +442,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
             rI !== roundIdx
               ? rd
               : rd.map((f) => {
-                  const [g1, g2] = simScore(compTeams.find((t) => t.id === f.homeId)!, compTeams.find((t) => t.id === f.awayId)!);
+                  const [g1, g2] = simScore(findCompTeam(f.homeId), findCompTeam(f.awayId));
                   recordMatchGoals(nextScorers, f.homeId, g1);
                   recordMatchGoals(nextScorers, f.awayId, g2);
                   return { ...f, homeGoals: g1, awayGoals: g2 };
@@ -419,26 +477,65 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
           return;
         }
 
+        const resolveUserMatchOutcome = (m: Fixture) => {
+          const hg = isHome ? res.homeScore : res.awayScore;
+          const ag = isHome ? res.awayScore : res.homeScore;
+          if (hg !== ag) {
+            const winId = res.homeScore > res.awayScore ? userTeam.id : oppId;
+            return { winnerId: winId, updatedFixture: { ...m, homeGoals: hg, awayGoals: ag } };
+          }
+          const homeT = findCompTeam(m.homeId);
+          const awayT = findCompTeam(m.awayId);
+          const pens = resolveKnockoutPenalties(homeT, awayT);
+          const uPen = isHome ? pens.penHome : pens.penAway;
+          const oPen = isHome ? pens.penAway : pens.penHome;
+          const wonPens = pens.winnerId === userTeam.id;
+          setLastPenaltyNote(
+            `Empate em ${res.homeScore}x${res.awayScore}! Decisão por pênaltis: ${userTeam.abbr} ${uPen} x ${oPen} ${oppTeam.abbr} (${wonPens ? 'Classificado!' : 'Eliminado nos pênaltis'})`
+          );
+          return {
+            winnerId: pens.winnerId,
+            updatedFixture: { ...m, homeGoals: hg, awayGoals: ag, penHome: pens.penHome, penAway: pens.penAway }
+          };
+        };
+
+        const resolveSimFixture = (m: Fixture): { winnerId: string; updatedFixture: Fixture } => {
+          const homeT = findCompTeam(m.homeId);
+          const awayT = findCompTeam(m.awayId);
+          const [g1, g2] = simScore(homeT, awayT, true);
+          recordMatchGoals(nextScorers, m.homeId, g1);
+          recordMatchGoals(nextScorers, m.awayId, g2);
+          if (g1 === g2) {
+            const pens = resolveKnockoutPenalties(homeT, awayT);
+            return {
+              winnerId: pens.winnerId,
+              updatedFixture: { ...m, homeGoals: g1, awayGoals: g2, penHome: pens.penHome, penAway: pens.penAway }
+            };
+          }
+          return {
+            winnerId: g1 > g2 ? m.homeId : m.awayId,
+            updatedFixture: { ...m, homeGoals: g1, awayGoals: g2 }
+          };
+        };
+
         const resolveKnockoutRound = (
           list: Fixture[],
           nextStage: 'qf' | 'semi' | 'final',
           setCur: (f: Fixture[]) => void,
           setNext: (f: Fixture[]) => void
         ) => {
-          const uWin = res.homeScore >= res.awayScore;
+          let uWin = false;
           const winners: string[] = [];
           const updated = list.map((m) => {
             if (m === fx) {
-              const hg = isHome ? res.homeScore : res.awayScore;
-              const ag = isHome ? res.awayScore : res.homeScore;
-              winners.push(uWin ? userTeam.id : oppId);
-              return { ...m, homeGoals: hg, awayGoals: ag };
+              const out = resolveUserMatchOutcome(m);
+              uWin = out.winnerId === userTeam.id;
+              winners.push(out.winnerId);
+              return out.updatedFixture;
             }
-            const [g1, g2] = simScore(compTeams.find((t) => t.id === m.homeId)!, compTeams.find((t) => t.id === m.awayId)!, false);
-            recordMatchGoals(nextScorers, m.homeId, g1);
-            recordMatchGoals(nextScorers, m.awayId, g2);
-            winners.push(g1 >= g2 ? m.homeId : m.awayId);
-            return { ...m, homeGoals: g1, awayGoals: g2 };
+            const out = resolveSimFixture(m);
+            winners.push(out.winnerId);
+            return out.updatedFixture;
           });
           setCur(updated);
           const nextPairs: Fixture[] = [];
@@ -461,20 +558,18 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
         } else if (stage === 'qf') {
           resolveKnockoutRound(qfMatches, 'semi', setQfMatches, setSemiMatches);
         } else if (stage === 'semi') {
-          const uWin = res.homeScore >= res.awayScore;
+          let uWin = false;
           const winners: string[] = [];
           const updated = semiMatches.map((s) => {
             if (s === fx) {
-              const hg = isHome ? res.homeScore : res.awayScore;
-              const ag = isHome ? res.awayScore : res.homeScore;
-              winners.push(uWin ? userTeam.id : oppId);
-              return { ...s, homeGoals: hg, awayGoals: ag };
+              const out = resolveUserMatchOutcome(s);
+              uWin = out.winnerId === userTeam.id;
+              winners.push(out.winnerId);
+              return out.updatedFixture;
             }
-            const [g1, g2] = simScore(compTeams.find((t) => t.id === s.homeId)!, compTeams.find((t) => t.id === s.awayId)!, false);
-            recordMatchGoals(nextScorers, s.homeId, g1);
-            recordMatchGoals(nextScorers, s.awayId, g2);
-            winners.push(g1 >= g2 ? s.homeId : s.awayId);
-            return { ...s, homeGoals: g1, awayGoals: g2 };
+            const out = resolveSimFixture(s);
+            winners.push(out.winnerId);
+            return out.updatedFixture;
           });
           setSemiMatches(updated);
           const fMatch = { homeId: winners[0], awayId: winners[1] };
@@ -487,14 +582,10 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
             setScorers(nextScorers);
           }
         } else if (stage === 'final' && finalMatch) {
-          const uWin = res.homeScore >= res.awayScore;
-          setFinalMatch({
-            ...finalMatch,
-            homeGoals: isHome ? res.homeScore : res.awayScore,
-            awayGoals: isHome ? res.awayScore : res.homeScore
-          });
+          const out = resolveUserMatchOutcome(finalMatch);
+          setFinalMatch(out.updatedFixture);
           setScorers(nextScorers);
-          setChampion(uWin ? userTeam : oppTeam);
+          setChampion(findCompTeam(out.winnerId));
           setStage('done');
         }
       }
@@ -727,14 +818,18 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
             <ClubCrest team={h} className="w-4 h-4" />
             <span className="truncate">{h.abbr}</span>
           </span>
-          <span className="font-mono font-extrabold text-amber-300">{m.homeGoals !== undefined ? m.homeGoals : '-'}</span>
+          <span className="font-mono font-extrabold text-amber-300">
+            {m.homeGoals !== undefined ? `${m.homeGoals}${m.penHome !== undefined ? ` (${m.penHome})` : ''}` : '-'}
+          </span>
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 min-w-0 font-bold text-white">
             <ClubCrest team={a} className="w-4 h-4" />
             <span className="truncate">{a.abbr}</span>
           </span>
-          <span className="font-mono font-extrabold text-amber-300">{m.awayGoals !== undefined ? m.awayGoals : '-'}</span>
+          <span className="font-mono font-extrabold text-amber-300">
+            {m.awayGoals !== undefined ? `${m.awayGoals}${m.penAway !== undefined ? ` (${m.penAway})` : ''}` : '-'}
+          </span>
         </div>
       </div>
     );
@@ -760,6 +855,12 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
           Sair do Torneio
         </button>
       </div>
+
+      {lastPenaltyNote && (
+        <div className="bg-amber-950/50 border border-amber-400/50 rounded-xl px-4 py-2.5 text-xs font-bold text-amber-200">
+          {lastPenaltyNote}
+        </div>
+      )}
 
       {stage === 'done' && champion ? (
         <div className="bg-gradient-to-b from-slate-900 via-slate-900 to-amber-950/30 border border-amber-400/50 rounded-2xl p-6 text-center space-y-3">

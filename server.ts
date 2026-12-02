@@ -490,7 +490,10 @@ setInterval(() => {
       roomsChanged = true;
       continue;
     }
-    if (room.status === 'waiting' && now - room.lastActivityAt > ROOM_IDLE_TTL_MS) {
+    if (
+      (room.status === 'waiting' && now - room.lastActivityAt > ROOM_IDLE_TTL_MS) ||
+      (room.status === 'playing' && now - room.lastActivityAt > ROOM_IDLE_TTL_MS * 2)
+    ) {
       evictParticipantFromRoom(room, true, 'Sala encerrada por inatividade.');
       roomsChanged = true;
     }
@@ -559,6 +562,7 @@ setInterval(() => {
 
   if (roomsChanged) {
     broadcastOpenRoomsToLobby();
+    broadcastPresence();
   }
 }, SUPERVISOR_TICK_MS);
 
@@ -665,6 +669,7 @@ wss.on('connection', (ws: WebSocket) => {
           });
         }
         broadcastOpenRoomsToLobby();
+        broadcastPresence();
       } else if (room.guest && room.guest.player.id === player.id) {
         room.guest.ws = ws;
         room.guest.lastSeen = now;
@@ -684,6 +689,7 @@ wss.on('connection', (ws: WebSocket) => {
             notice: `${player.nickname} reconectou à sala!`
           });
         }
+        broadcastPresence();
       } else {
         sendJson(ws, { type: 'error', error: 'Você não faz mais parte desta sala.' });
       }
@@ -751,6 +757,7 @@ wss.on('connection', (ws: WebSocket) => {
           notice: `Supervisor conectou você com ${peer.player.nickname}!`
         });
         broadcastOpenRoomsToLobby();
+        broadcastPresence();
         return;
       }
 

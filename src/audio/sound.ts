@@ -262,6 +262,84 @@ class SoundEngine {
     });
   }
 
+  playDribble(isFlick = false) {
+    const c = this.ensure();
+    if (!c) return;
+    const t = c.currentTime;
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isFlick ? 240 : 195, t);
+    osc.frequency.exponentialRampToValueAtTime(isFlick ? 420 : 110, t + 0.085);
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+    osc.connect(g);
+    g.connect(c.destination);
+    osc.start(t);
+    osc.stop(t + 0.1);
+  }
+
+  private lastChantAt = 0;
+
+  playCrowdChant() {
+    const nowMs = performance.now();
+    if (nowMs - this.lastChantAt < 9000) return;
+    this.lastChantAt = nowMs;
+    const c = this.ensure();
+    if (!c) return;
+    const t = c.currentTime;
+
+    const src = c.createBufferSource();
+    src.buffer = this.createNoiseBuffer(c, 1.9);
+    const filt = c.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(540, t);
+    filt.frequency.linearRampToValueAtTime(760, t + 0.7);
+    filt.frequency.linearRampToValueAtTime(510, t + 1.7);
+    filt.Q.setValueAtTime(1.1, t);
+
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.002, t);
+    g.gain.linearRampToValueAtTime(0.13, t + 0.35);
+    g.gain.setValueAtTime(0.12, t + 1.15);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 1.85);
+
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(c.destination);
+    src.start(t);
+  }
+
+  playFinalFanfare() {
+    const c = this.ensure();
+    if (!c) return;
+    const t = c.currentTime;
+    const chord = [
+      { freq: 392.0, offset: 0, dur: 0.18 },
+      { freq: 523.25, offset: 0.14, dur: 0.18 },
+      { freq: 659.25, offset: 0.28, dur: 0.2 },
+      { freq: 783.99, offset: 0.44, dur: 0.52 }
+    ];
+    chord.forEach((n) => {
+      const nt = t + n.offset;
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(n.freq, nt);
+      const filt = c.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(1600, nt);
+      g.gain.setValueAtTime(0.001, nt);
+      g.gain.linearRampToValueAtTime(0.075, nt + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, nt + n.dur);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(c.destination);
+      osc.start(nt);
+      osc.stop(nt + n.dur + 0.03);
+    });
+  }
+
   setMuted(val: boolean) {
     this.muted = val;
     return this.muted;

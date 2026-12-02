@@ -384,6 +384,9 @@ export const CareerView: React.FC<Props> = ({
   const [setupLeagueId, setSetupLeagueId] = useState<string>('brasileirao');
   const [setupClubId, setSetupClubId] = useState<string>('flamengo');
   const [setupDiff, setSetupDiff] = useState<DifficultyId>(defaultDifficulty);
+  useEffect(() => {
+    setSetupDiff(defaultDifficulty);
+  }, [defaultDifficulty]);
   const setupLeagueClubs = useMemo(() => TEAMS.filter((t) => t.leagueId === setupLeagueId), [setupLeagueId]);
   const [hubTab, setHubTab] = useState<'hub' | 'squad' | 'market' | 'table'>('hub');
   const [statusNote, setStatusNote] = useState<string>('');
@@ -439,21 +442,6 @@ export const CareerView: React.FC<Props> = ({
   useEffect(() => {
     if (playerSave) localStorage.setItem(STORAGE_PLAYER_KEY, JSON.stringify(playerSave));
   }, [playerSave]);
-
-  useEffect(() => {
-    const syncFromStorage = () => {
-      try {
-        const raw = localStorage.getItem(STORAGE_PLAYER_KEY);
-        if (!raw) return;
-        const parsed = sanitizePlayerSave(JSON.parse(raw));
-        if (parsed) setPlayerSave(parsed);
-      } catch {
-        // Ignore parse errors
-      }
-    };
-    window.addEventListener('brfc_career_sync', syncFromStorage);
-    return () => window.removeEventListener('brfc_career_sync', syncFromStorage);
-  }, []);
 
   const activeMgrClubId = managerSave?.teamId || '';
   const activeMgrBudget = managerSave?.budget || 0;
@@ -791,6 +779,8 @@ export const CareerView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setLastMatchBanner(null);
+                  setStatusNote('');
                   setCareerKind('manager');
                   setHubTab('hub');
                 }}
@@ -813,6 +803,8 @@ export const CareerView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setLastMatchBanner(null);
+                  setStatusNote('');
                   setCareerKind('player');
                   setHubTab('hub');
                 }}
@@ -1280,8 +1272,8 @@ export const CareerView: React.FC<Props> = ({
         <SigningPresentationModal
           open={signingCeremony !== null}
           player={signingCeremony?.player || prospectPlayer}
-          club={signingCeremony?.club || offers[0].club}
-          salary={signingCeremony?.salary || offers[0].salary}
+          club={signingCeremony?.club || offers[0]?.club || PENEIRA_TEAM_LARANJA}
+          salary={signingCeremony?.salary || offers[0]?.salary || 10}
           headline={
             signingCeremony
               ? `${signingCeremony.player.name} fecha com o ${signingCeremony.club.name}!`
@@ -1356,60 +1348,57 @@ export const CareerView: React.FC<Props> = ({
           const won = res.homeScore > res.awayScore;
           const draw = res.homeScore === res.awayScore;
           const prize = won ? econ.winPrize : draw ? econ.drawPrize : econ.lossPrize;
+          const prev = managerSave;
+          const totalWages = Math.round(
+            [...prev.squad, ...prev.bench].reduce((s, p) => s + p.salary, 0) * 0.04
+          );
+          const nextScorers = { ...(prev.scorers || {}) };
+          const { nextPts, nextSchedule } = advanceRoundTable(
+            mgrLeagueClubs,
+            prev.points,
+            prev.schedule,
+            playedRound,
+            club.id,
+            res.homeScore,
+            res.awayScore,
+            isHome,
+            nextScorers,
+            prev.squad
+          );
+
           let newInjuryMsg = '';
-
-          setManagerSave((prev) => {
-            if (!prev) return prev;
-            const totalWages = Math.round(
-              [...prev.squad, ...prev.bench].reduce((s, p) => s + p.salary, 0) * 0.04
-            );
-            const nextScorers = { ...(prev.scorers || {}) };
-            const { nextPts, nextSchedule } = advanceRoundTable(
-              mgrLeagueClubs,
-              prev.points,
-              prev.schedule,
-              playedRound,
-              club.id,
-              res.homeScore,
-              res.awayScore,
-              isHome,
-              nextScorers,
-              prev.squad
-            );
-
-            const nextSquad = prev.squad.map((p) => {
-              const newFatigue = Math.min(100, p.fatigue + 16 + Math.floor(Math.random() * 8));
-              let inj = Math.max(0, p.injuredRounds - 1);
-              if (inj === 0 && newFatigue > 78 && Math.random() < 0.28) {
-                inj = 1;
-                newInjuryMsg = `${p.name} sentiu fadiga muscular (1 rodada).`;
-              }
-              return { ...p, fatigue: newFatigue, injuredRounds: inj };
-            });
-            const nextBench = prev.bench.map((b) => ({
-              ...b,
-              fatigue: Math.max(0, b.fatigue - 18),
-              injuredRounds: Math.max(0, b.injuredRounds - 1)
-            }));
-
-            const updated: ManagerSave = {
-              ...prev,
-              round: Math.max(prev.round, playedRound + 1),
-              budget: Math.max(econ.minBudget, prev.budget + prize - totalWages),
-              morale: Math.max(40, Math.min(100, prev.morale + (won ? 7 : draw ? 1 : -5))),
-              squad: nextSquad,
-              bench: nextBench,
-              points: nextPts,
-              schedule: nextSchedule,
-              scorers: nextScorers
-            };
-            try {
-              localStorage.setItem(STORAGE_MANAGER_KEY, JSON.stringify(updated));
-            } catch {
-              /* ignore quota */
+          const nextSquad = prev.squad.map((p) => {
+            const newFatigue = Math.min(100, p.fatigue + 16 + Math.floor(Math.random() * 8));
+            let inj = Math.max(0, p.injuredRounds - 1);
+            if (inj === 0 && newFatigue > 78 && Math.random() < 0.28) {
+              inj = 1;
+              if (!newInjuryMsg) newInjuryMsg = `${p.name} sentiu fadiga muscular (1 rodada).`;
             }
-            return updated;
+            return { ...p, fatigue: newFatigue, injuredRounds: inj };
           });
+          const nextBench = prev.bench.map((b) => ({
+            ...b,
+            fatigue: Math.max(0, b.fatigue - 18),
+            injuredRounds: Math.max(0, b.injuredRounds - 1)
+          }));
+
+          const updated: ManagerSave = {
+            ...prev,
+            round: Math.max(prev.round, playedRound + 1),
+            budget: Math.max(econ.minBudget, prev.budget + prize - totalWages),
+            morale: Math.max(40, Math.min(100, prev.morale + (won ? 7 : draw ? 1 : -5))),
+            squad: nextSquad,
+            bench: nextBench,
+            points: nextPts,
+            schedule: nextSchedule,
+            scorers: nextScorers
+          };
+          try {
+            localStorage.setItem(STORAGE_MANAGER_KEY, JSON.stringify(updated));
+          } catch {
+            /* ignore quota */
+          }
+          setManagerSave(updated);
 
           setLastMatchBanner({
             homeName: club.name,
@@ -1461,6 +1450,7 @@ export const CareerView: React.FC<Props> = ({
               pace: Math.min(97, (p.pace || p.ovr) + 2),
               shooting: Math.min(97, (p.shooting || p.ovr) + 2),
               passing: Math.min(97, (p.passing || p.ovr) + 2),
+              dribbling: Math.min(97, (p.dribbling || p.ovr) + 2),
               fatigue: Math.min(100, p.fatigue + 6),
               value: p.value + econ.upgradeValAdd
             }
@@ -1535,8 +1525,12 @@ export const CareerView: React.FC<Props> = ({
         return;
       }
 
+      const usedNums = new Set([...managerSave.squad, ...managerSave.bench].map((p) => p.num));
+      let shirtNum = Math.floor(11 + Math.random() * 80);
+      while (usedNums.has(shirtNum)) shirtNum = ((shirtNum % 98) + 1);
+
       const newPlayer: CareerPlayer = {
-        num: Math.floor(11 + Math.random() * 80),
+        num: shirtNum,
         name: negotiating.name,
         role: negotiating.role,
         skin: negotiating.skin,
@@ -1828,7 +1822,7 @@ export const CareerView: React.FC<Props> = ({
                   onClick={() => setSwapStarterIdx(null)}
                   className="px-3 py-1 rounded bg-slate-800 text-amber-300 font-bold cursor-pointer"
                 >
-                  Cancelar Troca (#{managerSave.squad[swapStarterIdx].name})
+                  Cancelar Troca (#{managerSave.squad[swapStarterIdx]?.name || ''})
                 </button>
               )}
             </div>
@@ -2427,6 +2421,8 @@ export const CareerView: React.FC<Props> = ({
                     schedule: buildLeagueSchedule(nextLeagueClubs)
                   })
             });
+            setLastMatchBanner(null);
+            setStatusNote(`Bem-vindo ao ${targetClub.name}! Contrato de R$ ${signingCeremony.salary}k/sem assinado.`);
             setSigningCeremony(null);
           }}
         />

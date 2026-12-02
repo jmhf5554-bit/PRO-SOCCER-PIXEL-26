@@ -31,6 +31,10 @@ export const PlayerSpritePreview: React.FC<{
   action?: 'idle' | 'celebrate';
 }> = ({ player, team, useAway = false, className = 'w-12 h-14', spriteScale = 2, action = 'idle' }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
+  const intScale = Math.max(1, Math.round(spriteScale));
+  const canvasW = Math.max(80, Math.round(38 * intScale));
+  const canvasH = Math.max(80, Math.round(38 * intScale));
+
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
@@ -38,15 +42,14 @@ export const PlayerSpritePreview: React.FC<{
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.imageSmoothingEnabled = false;
-    const intScale = Math.max(1, Math.round(spriteScale));
-    drawHDPlayerSprite(ctx, Math.round(c.width / 2), c.height - 6, intScale, player, team, useAway, {
+    drawHDPlayerSprite(ctx, Math.round(c.width / 2), c.height - Math.max(6, Math.round(2.5 * intScale)), intScale, player, team, useAway, {
       dirX: 1,
       frame: 0,
       action,
       shadow: true
     });
-  }, [player, team, useAway, spriteScale, action]);
-  return <canvas ref={ref} width={76} height={80} className={`pixelated shrink-0 ${className}`} />;
+  }, [player, team, useAway, intScale, action, canvasW, canvasH]);
+  return <canvas ref={ref} width={canvasW} height={canvasH} className={`pixelated shrink-0 ${className}`} />;
 };
 
 export const ScoutPortrait: React.FC<{ speaking?: boolean; className?: string }> = ({

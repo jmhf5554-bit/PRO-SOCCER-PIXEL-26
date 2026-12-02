@@ -20,7 +20,7 @@ import {
   WeatherId
 } from './types';
 
-type Screen = 'HOME' | 'QUICK' | 'CAREER' | 'TOURNAMENT' | 'ONLINE' | 'OPEN_WORLD' | 'PLAYING' | 'RESULT';
+type Screen = 'HOME' | 'QUICK' | 'CAREER' | 'TOURNAMENT' | 'ONLINE' | 'PLAYING' | 'RESULT';
 type HomeTab = 'INICIO' | 'MODOS' | 'ONLINE' | 'AJUSTES';
 
 function calcTeamRatings(team: TeamSpec) {
@@ -240,8 +240,8 @@ export default function App() {
     }
   }, []);
 
-  // Quick Match / 2P state
-  const [quickMode, setQuickMode] = useState<'quick' | 'two_player'>('quick');
+  // Quick Match / 2P / Solo Training state
+  const [quickMode, setQuickMode] = useState<'quick' | 'two_player' | 'training'>('quick');
   const [difficulty, setDifficulty] = useState<DifficultyId>('amador');
   const [weather, setWeather] = useState<WeatherId>('night');
   const [formation, setFormation] = useState<FormationId>('4-3-3');
@@ -357,50 +357,6 @@ export default function App() {
 
   const handleMatchExit = useCallback(() => {
     setScreen(returnScreenRef.current);
-  }, []);
-
-  const openMundoAberto = useCallback(() => {
-    AudioFX.playSelectBeep(true);
-    try {
-      const rawPlayer = localStorage.getItem('brfc_career_player_v2');
-      let careerParsed: { clubId?: string; custom?: PlayerSpec } | null = null;
-      if (rawPlayer) careerParsed = JSON.parse(rawPlayer);
-      const club =
-        (careerParsed?.clubId ? TEAMS.find((t) => t.id === careerParsed.clubId) : null) || homeTeam;
-      const star = careerParsed?.custom || club.players[4] || club.players[0];
-      localStorage.setItem(
-        'brfc_active_profile_v1',
-        JSON.stringify({
-          name: star.name,
-          clubName: club.name,
-          clubAbbr: club.abbr,
-          custom: star,
-          kit: {
-            c1: club.kit.c1,
-            c2: club.kit.c2,
-            shorts: club.kit.shorts,
-            socks: club.kit.socks
-          }
-        })
-      );
-    } catch {
-      // Ignore storage errors
-    }
-    setScreen('OPEN_WORLD');
-  }, [homeTeam]);
-
-  useEffect(() => {
-    const onMsg = (evt: MessageEvent) => {
-      if (evt.origin !== window.location.origin) return;
-      if (evt.data?.type === 'brfc_open_world_exit') {
-        setScreen('HOME');
-        window.dispatchEvent(new Event('brfc_career_sync'));
-      } else if (evt.data?.type === 'brfc_open_world_sync') {
-        window.dispatchEvent(new Event('brfc_career_sync'));
-      }
-    };
-    window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
   }, []);
 
   const toggleMute = () => setMuted(AudioFX.setMuted(!AudioFX.isMuted()));
@@ -696,22 +652,6 @@ export default function App() {
 
                         <button
                           type="button"
-                          onClick={openMundoAberto}
-                          className="flex-1 px-5 py-4 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-cyan-300 transition">
-                              Mundo Aberto (Bairro &amp; Quadras)
-                            </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              Explore o bairro 3D, compre chuteiras, dê autógrafos e jogue nas 3 quadras
-                            </div>
-                          </div>
-                          <span className="text-sm font-black text-cyan-300 shrink-0">→</span>
-                        </button>
-
-                        <button
-                          type="button"
                           onClick={() => {
                             AudioFX.playSelectBeep(true);
                             setQuickMode('two_player');
@@ -728,6 +668,39 @@ export default function App() {
                             </div>
                           </div>
                           <span className="text-sm font-black text-slate-300 shrink-0">→</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AudioFX.playSelectBeep(true);
+                            launchMatch(
+                              {
+                                mode: 'training',
+                                homeTeam,
+                                awayTeam: homeTeam,
+                                homeUseAway: homeKitReserve,
+                                awayUseAway: false,
+                                difficulty,
+                                weather,
+                                formation,
+                                mentality,
+                                matchDurationSec: 90
+                              },
+                              'HOME'
+                            );
+                          }}
+                          className="flex-1 px-5 py-4 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-display text-base font-black uppercase text-white group-hover:text-emerald-400 transition">
+                              Arena de Treino (Solo)
+                            </div>
+                            <div className="text-xs text-slate-400 truncate">
+                              Só você e a bola no gramado para chutar, driblar e finalizar livre
+                            </div>
+                          </div>
+                          <span className="text-sm font-black text-emerald-400 shrink-0">→</span>
                         </button>
                       </aside>
                     </div>
@@ -768,10 +741,25 @@ export default function App() {
                           onClick: () => setScreen('TOURNAMENT')
                         },
                         {
-                          title: 'Mundo Aberto (Bairro 3D)',
-                          sub: 'Câmera por cima do ombro, loja de chuteiras, fãs e 3 quadras jogáveis',
-                          tag: 'BAIRRO 3D',
-                          onClick: openMundoAberto
+                          title: 'Arena de Treino (Solo)',
+                          sub: 'Só você e a bola no campo aberto para chutar, cavar e driblar',
+                          tag: 'TREINO SOLO',
+                          onClick: () =>
+                            launchMatch(
+                              {
+                                mode: 'training',
+                                homeTeam,
+                                awayTeam: homeTeam,
+                                homeUseAway: homeKitReserve,
+                                awayUseAway: false,
+                                difficulty,
+                                weather,
+                                formation,
+                                mentality,
+                                matchDurationSec: 90
+                              },
+                              'HOME'
+                            )
                         },
                         {
                           title: 'Elenco Tático (5v5)',
@@ -987,7 +975,7 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {(['quick', 'two_player'] as const).map((m) => (
+                      {(['quick', 'two_player', 'training'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"
@@ -1001,7 +989,7 @@ export default function App() {
                               : 'bg-slate-900/80 text-slate-300 hover:text-white border border-white/10'
                           }`}
                         >
-                          {m === 'quick' ? '1 Jogador' : '2P Local'}
+                          {m === 'quick' ? '1 Jogador' : m === 'two_player' ? '2P Local' : 'Treino Solo'}
                         </button>
                       ))}
                       <button
@@ -1245,18 +1233,18 @@ export default function App() {
                           onClick={() => launchMatch(quickLaunchConfig(), 'QUICK')}
                           className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-400 to-emerald-500 hover:from-emerald-300 hover:to-emerald-400 text-sm font-black uppercase tracking-wider text-slate-950 shadow-xl cursor-pointer transition"
                         >
-                          Iniciar Partida →
+                          {quickMode === 'training' ? 'Entrar na Arena Solo →' : 'Iniciar Partida →'}
                         </button>
                       </div>
                     </div>
 
                     {/* RIGHT: FORA (Away) */}
-                    <div className="lg:col-span-4 flex flex-col gap-2.5">
+                    <div className={`lg:col-span-4 flex flex-col gap-2.5 ${quickMode === 'training' ? 'opacity-45 pointer-events-none select-none' : ''}`}>
                       <div className="flex items-center justify-between gap-2 bg-slate-900/80 border border-white/10 rounded-xl px-3 py-2">
                         <div className="flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block" />
                           <span className="text-xs font-extrabold uppercase tracking-wider text-rose-300">
-                            {quickMode === 'two_player' ? 'Fora (P2)' : 'Fora (CPU)'}
+                            {quickMode === 'training' ? 'Treino Solo (Sem Adversário)' : quickMode === 'two_player' ? 'Fora (P2)' : 'Fora (CPU)'}
                           </span>
                         </div>
                         <button
@@ -1465,17 +1453,6 @@ export default function App() {
             onStartOnlineMatch={(cfg, cb) => launchMatch(cfg, 'ONLINE', cb)}
             initialTab={onlineInitialTab}
             tabRequestKey={onlineTabNonce}
-          />
-        </div>
-      )}
-
-      {screen === 'OPEN_WORLD' && (
-        <div className="fixed inset-0 z-30 w-screen h-[100dvh] bg-[#0c1921] overflow-hidden pointer-events-auto">
-          <iframe
-            src="/mundo-aberto.html"
-            title="BRFC 26 — Mundo Aberto (Bairro & Quadras)"
-            className="w-full h-full border-0 block"
-            allow="pointer-lock"
           />
         </div>
       )}

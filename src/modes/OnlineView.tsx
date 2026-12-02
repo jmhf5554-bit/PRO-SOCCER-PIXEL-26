@@ -288,7 +288,9 @@ export const OnlineView: React.FC<Props> = ({
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
-        if (sessionRef.current) onSessionChangeRef.current(null);
+        if (sessionRef.current && !sessionRef.current.token.startsWith('dev.')) {
+          onSessionChangeRef.current(null);
+        }
         return;
       }
       if (sessionRef.current) return;
@@ -607,7 +609,7 @@ export const OnlineView: React.FC<Props> = ({
         setNickname(data.player.nickname);
         setSelectedTeamId(data.player.favoriteTeamId || 'flamengo');
         setNoticeMsg(`Conectado como ${data.player.nickname}!`);
-        fetchBoardData();
+        fetchBoardData(token);
       }
     } catch (err: any) {
       const code = err?.code || '';

@@ -108,6 +108,7 @@ export interface LeagueSpec {
 export type GameMode =
   | 'quick'
   | 'two_player'
+  | 'training'
   | 'tournament'
   | 'career_manager'
   | 'career_player'
@@ -216,6 +217,8 @@ export interface MatchConfig {
   lockedPlayerSlot?: number; // for Player Career
   customPlayer?: PlayerSpec;
   onlineBridge?: OnlineBridge;
+  isFinal?: boolean;
+  competitionLabel?: string;
 }
 
 export interface MatchResult {
