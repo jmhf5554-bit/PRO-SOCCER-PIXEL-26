@@ -970,3 +970,183 @@ export function drawHDPlayerSprite(
   ctx.drawImage(cached, Math.round(px - drawW * 0.5), Math.round(py - drawH * 0.9), drawW, drawH);
   ctx.restore();
 }
+
+// 16-Bit Pixel Art Scout ("Olheiro") Portrait for Peneira Briefing
+export function drawScoutCharacter(canvas: HTMLCanvasElement, speaking = false, tick = 0) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+
+  const g = new PixelGrid(28, 30);
+  const bob = speaking && tick % 2 === 1 ? -1 : 0;
+
+  // Boots & dark slacks
+  g.rect(9, 27, 4, 2, '#1e293b');
+  g.rect(15, 27, 4, 2, '#1e293b');
+  g.rect(9, 22, 4, 5, '#334155');
+  g.rect(15, 22, 4, 5, '#334155');
+
+  // Scout navy windbreaker jacket + white polo collar
+  g.rect(8, 14 + bob, 12, 8, '#0f2952');
+  g.rect(9, 14 + bob, 4, 7, '#1d4ed8');
+  g.rect(12, 14 + bob, 4, 2, '#f8fafc');
+  // Silver whistle lanyard
+  g.line(12, 15 + bob, 14, 18 + bob, '#cbd5e1');
+  g.rect(14, 18 + bob, 2, 2, '#eab308');
+
+  // Left arm holding wooden scouting clipboard
+  g.rect(5, 16 + bob, 3, 5, '#1e3a8a');
+  g.rect(4, 18 + bob, 4, 5, '#b45309');
+  g.rect(5, 19 + bob, 2, 3, '#f8fafc');
+  g.set(5, 18 + bob, '#94a3b8');
+
+  // Right arm gesturing while speaking
+  const handY = speaking ? (tick % 2 === 0 ? 15 : 17) : 19;
+  g.rect(20, 15 + bob, 3, 4, '#1e3a8a');
+  g.rect(21, handY + bob, 2, 2, '#e2b289');
+
+  // Expressive pixel head & mustache
+  g.rect(9, 6 + bob, 10, 8, '#e2b289');
+  g.rect(10, 12 + bob, 8, 2, '#b37a51');
+  // Eyes
+  g.rect(11, 9 + bob, 2, 2, '#ffffff');
+  g.set(12, 9 + bob, '#0f172a');
+  g.set(12, 10 + bob, '#0f172a');
+  g.rect(15, 9 + bob, 2, 2, '#ffffff');
+  g.set(16, 9 + bob, '#0f172a');
+  g.set(16, 10 + bob, '#0f172a');
+  // Mustache & mouth
+  g.rect(11, 12 + bob, 6, 1, '#475569');
+  if (speaking && tick % 2 === 0) {
+    g.rect(13, 13 + bob, 2, 1, '#7f1d1d');
+  }
+
+  // Classic scout cap ("boné")
+  g.rect(9, 3 + bob, 10, 4, '#0f172a');
+  g.rect(10, 3 + bob, 8, 2, '#334155');
+  g.rect(9, 6 + bob, 13, 1, '#020617');
+  g.rect(13, 4 + bob, 2, 1, '#facc15');
+
+  g.addOutline('#090d16');
+  const buf = getSpriteBuf();
+  g.renderToCanvas(buf);
+  ctx.drawImage(buf, 0, 0, w, h);
+}
+
+// 16-Bit Pixel Art Scene: Custom Player Holding Signed Club Jersey in Hand
+export function drawPlayerHoldingJersey(
+  canvas: HTMLCanvasElement,
+  player: PlayerSpec,
+  club: TeamSpec,
+  liftProgress: number,
+  animTick: number
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+
+  const g = new PixelGrid(44, 42);
+  const skin = SKIN_TONES[player.skin] || SKIN_TONES.olive;
+  const clamped = Math.max(0, Math.min(1, liftProgress));
+  const breathe = Math.round(Math.sin(animTick * 0.14) * 0.6);
+
+  // Studio spotlight shadow on floor
+  g.rect(12, 39, 20, 2, '#0b1222');
+
+  // Player legs (smart dark dress slacks & clean sneakers/boots)
+  g.rect(16, 30, 4, 8, '#1e293b');
+  g.rect(23, 30, 4, 8, '#1e293b');
+  const bootsRamp = buildColorRamp(player.boots || '#f8fafc');
+  g.rect(15, 38, 5, 2, bootsRamp.base);
+  g.rect(23, 38, 5, 2, bootsRamp.base);
+
+  // Player presentation blazer / track jacket
+  const k = club.kit;
+  const c1Ramp = buildColorRamp(k.c1);
+  g.rect(14, 19 + breathe, 15, 11, '#0f172a');
+  g.rect(15, 20 + breathe, 4, 9, '#1e293b');
+  g.rect(24, 20 + breathe, 4, 9, '#1e293b');
+  // White press shirt & tie accent under jacket
+  g.rect(19, 19 + breathe, 5, 10, '#f8fafc');
+  g.rect(21, 20 + breathe, 1, 6, c1Ramp.base);
+
+  // Player head facing forward-right with big proud grin
+  const headY = 12 + breathe;
+  paintPixelHead(g, 21, headY, player, skin, 1, 'celebrate');
+  // Add bright smile on center-front
+  g.rect(20, headY + 2, 3, 1, '#ffffff');
+
+  // Jersey held up in player's hands! Moves smoothly from waist up to chest-present pose
+  const jerseyDrop = Math.round((1 - clamped) * 7);
+  const jx = 12;
+  const jy = 21 + jerseyDrop + breathe;
+
+  // Arms extending out from shoulders to hold the jersey corners
+  g.line(14, 21 + breathe, jx + 2, jy + 3, '#1e293b', 2);
+  g.line(29, 21 + breathe, jx + 16, jy + 3, '#1e293b', 2);
+
+  // Draw the club jersey being held (18x14 pixel shirt with sleeves, kit pattern & collar)
+  const c2 = k.c2;
+  const c3 = k.c3 || c2;
+  // Sleeves of held jersey
+  g.rect(jx, jy + 2, 4, 5, c1Ramp.base);
+  g.rect(jx, jy + 2, 3, 1, c1Ramp.highlight);
+  g.rect(jx + 15, jy + 2, 4, 5, c1Ramp.shadow);
+  g.rect(jx + 15, jy + 2, 3, 1, c1Ramp.base);
+
+  // Main body of held jersey with authentic club pattern
+  for (let dy = 0; dy < 12; dy++) {
+    for (let dx = 0; dx < 11; dx++) {
+      let col = k.c1;
+      if (k.pattern === 'hoops') {
+        if (dy === 2 || dy === 3 || dy === 7 || dy === 8) col = c2;
+      } else if (k.pattern === 'stripes_v') {
+        if (dx === 2 || dx === 3 || dx === 7 || dx === 8) col = c2;
+      } else if (k.pattern === 'tricolor_v') {
+        if (dx === 2 || dx === 8) col = c3;
+        if (dx === 4 || dx === 5 || dx === 6) col = c2;
+      } else if (k.pattern === 'chest_band') {
+        if (dy === 4 || dy === 5) col = c2;
+        if (dy === 6) col = '#ffffff';
+        if (dy === 7) col = c3;
+      } else if (k.pattern === 'sash') {
+        if (Math.abs(dx - dy) <= 1) col = c2;
+      } else if (dy === 0 || dy === 11) {
+        col = c2;
+      }
+      const ramp = buildColorRamp(col);
+      if (dx <= 1 && dy <= 3) col = ramp.highlight;
+      else if (dx >= 9 || dy >= 10) col = ramp.shadow;
+      else col = ramp.base;
+      g.set(jx + 4 + dx, jy + dy, col);
+    }
+  }
+  // Collar V + club badge dot + subtle fold crease on held jersey
+  g.rect(jx + 8, jy, 3, 1, c2);
+  g.rect(jx + 9, jy + 1, 1, 1, '#0f172a');
+  g.rect(jx + 11, jy + 3, 2, 2, c2);
+  // Subtle number block in center of shirt
+  const numInk = k.c1.toLowerCase() === '#f8fafc' || k.c1.toLowerCase() === '#facc15' ? '#0f172a' : '#f8fafc';
+  g.rect(jx + 8, jy + 5, 1, 4, numInk);
+  g.rect(jx + 10, jy + 5, 2, 4, numInk);
+  g.set(jx + 10, jy + 6, k.c1);
+  g.set(jx + 10, jy + 7, k.c1);
+
+  // Player's hands gripping the top shoulders of the held jersey!
+  g.rect(jx + 1, jy + 1, 3, 3, skin.base);
+  g.set(jx + 1, jy + 1, skin.highlight);
+  g.rect(jx + 15, jy + 1, 3, 3, skin.base);
+  g.set(jx + 17, jy + 1, skin.highlight);
+
+  g.addOutline('#0b101d');
+  const buf = getSpriteBuf();
+  g.renderToCanvas(buf);
+  ctx.drawImage(buf, 0, 0, w, h);
+}
+

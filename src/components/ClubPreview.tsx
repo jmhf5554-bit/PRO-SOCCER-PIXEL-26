@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { drawClubCrest, drawHDPlayerSprite, drawMiniJerseyIcon } from '../game/sprites';
+import { drawClubCrest, drawHDPlayerSprite, drawMiniJerseyIcon, drawScoutCharacter } from '../game/sprites';
 import { PlayerSpec, TeamSpec } from '../types';
 
 export const ClubCrest: React.FC<{ team: TeamSpec; className?: string }> = ({ team, className = 'w-6 h-6' }) => {
@@ -47,6 +47,27 @@ export const PlayerSpritePreview: React.FC<{
     });
   }, [player, team, useAway, spriteScale, action]);
   return <canvas ref={ref} width={76} height={80} className={`pixelated shrink-0 ${className}`} />;
+};
+
+export const ScoutPortrait: React.FC<{ speaking?: boolean; className?: string }> = ({
+  speaking = true,
+  className = 'w-24 h-28'
+}) => {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    let tick = 0;
+    const render = () => {
+      if (ref.current) drawScoutCharacter(ref.current, speaking, tick);
+    };
+    render();
+    if (!speaking) return;
+    const id = window.setInterval(() => {
+      tick++;
+      render();
+    }, 260);
+    return () => window.clearInterval(id);
+  }, [speaking]);
+  return <canvas ref={ref} width={112} height={120} className={`pixelated shrink-0 ${className}`} />;
 };
 
 export const ChampionshipTrophy: React.FC<{ gold?: boolean; label: string }> = ({ gold = true, label }) => {

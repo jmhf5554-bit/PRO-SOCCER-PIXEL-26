@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChampionshipTrophy, ClubCrest, PlayerSpritePreview } from '../components/ClubPreview';
+import { ChampionshipTrophy, ClubCrest, KitSwatch, PlayerSpritePreview, ScoutPortrait } from '../components/ClubPreview';
+import { SigningPresentationModal } from '../components/SigningPresentationModal';
 import { TeamPickerModal } from '../components/TeamPickerModal';
 import { DIFFICULTIES, LEAGUES, TEAMS, getTeamBench, isKitClash } from '../data/leagues';
+import { AudioFX } from '../audio/sound';
+import { Narrator } from '../audio/narrator';
 import {
   DifficultyId,
   FormationId,
@@ -17,6 +20,79 @@ import {
 
 const STORAGE_MANAGER_KEY = 'brfc_career_manager_v2';
 const STORAGE_PLAYER_KEY = 'brfc_career_player_v2';
+
+const PENEIRA_TEAM_LARANJA: TeamSpec = {
+  id: 'peneira_laranja',
+  leagueId: 'br_d',
+  name: 'Time Laranja',
+  abbr: 'LAR',
+  ovr: 57,
+  kit: {
+    pattern: 'solid_trim',
+    c1: '#f97316',
+    c2: '#111827',
+    shorts: '#111827',
+    socks: '#f97316',
+    gk: '#38bdf8',
+    gk2: '#0284c7',
+    awayC1: '#fb923c',
+    awayC2: '#ffffff',
+    awayShorts: '#111827',
+    awaySocks: '#f97316'
+  },
+  crest: { pattern: 'shield_circle', primary: '#f97316', secondary: '#111827', accent: '#fef08a', stars: 0 },
+  players: [
+    { num: 1, name: 'Lucas Dida', role: 'GOL', skin: 'brown', hair: 'short_fade', hairColor: '#181412', boots: '#f8fafc', ovr: 56 },
+    { num: 4, name: 'Bruno Rocha', role: 'ZAG', skin: 'olive', hair: 'short_parted', hairColor: '#2c1f19', boots: '#f97316', ovr: 57 },
+    { num: 8, name: 'Matheus Vila', role: 'MEI', skin: 'fair', hair: 'curly_afro', hairColor: '#3b281e', boots: '#facc15', ovr: 58 },
+    { num: 11, name: 'Kauã Ribeiro', role: 'MEI', skin: 'tan', hair: 'dreads', hairColor: '#181412', boots: '#22c55e', ovr: 57 },
+    { num: 9, name: 'Pedro Souza', role: 'ATA', skin: 'dark', hair: 'platinum_fade', hairColor: '#f5f5f4', boots: '#f97316', ovr: 58 }
+  ]
+};
+
+const PENEIRA_TEAM_ROSA: TeamSpec = {
+  id: 'peneira_rosa',
+  leagueId: 'br_d',
+  name: 'Time Rosa',
+  abbr: 'ROS',
+  ovr: 57,
+  kit: {
+    pattern: 'solid_trim',
+    c1: '#ec4899',
+    c2: '#111827',
+    shorts: '#111827',
+    socks: '#ec4899',
+    gk: '#facc15',
+    gk2: '#eab308',
+    awayC1: '#f472b6',
+    awayC2: '#ffffff',
+    awayShorts: '#111827',
+    awaySocks: '#ec4899'
+  },
+  crest: { pattern: 'shield_circle', primary: '#ec4899', secondary: '#111827', accent: '#fef08a', stars: 0 },
+  players: [
+    { num: 1, name: 'Thiago Nery', role: 'GOL', skin: 'fair', hair: 'short_fade', hairColor: '#3b281e', boots: '#f8fafc', ovr: 56 },
+    { num: 3, name: 'Vitor Prado', role: 'ZAG', skin: 'dark', hair: 'bald', hairColor: '#181412', boots: '#ec4899', ovr: 57 },
+    { num: 5, name: 'Gabriel Lins', role: 'MEI', skin: 'olive', hair: 'mohawk', hairColor: '#1f1713', boots: '#38bdf8', ovr: 58 },
+    { num: 7, name: 'Danilo Cruz', role: 'MEI', skin: 'brown', hair: 'shaggy', hairColor: '#181412', boots: '#facc15', ovr: 57 },
+    { num: 19, name: 'Enzo Tavares', role: 'ATA', skin: 'tan', hair: 'curly_tips', hairColor: '#181412', boots: '#ec4899', ovr: 58 }
+  ]
+};
+
+interface PeneiraOffer {
+  club: TeamSpec;
+  divisionLabel: 'Série C' | 'Série D';
+  salary: number;
+}
+
+interface PeneiraOutcome {
+  side: 'laranja' | 'rosa';
+  result: MatchResult;
+  tier: 'excelente' | 'bom' | 'discreto';
+  scoutComment: string;
+  offers: PeneiraOffer[];
+  prospectPlayer: PlayerSpec;
+}
 
 export interface CareerPlayer extends PlayerSpec {
   fatigue: number;
@@ -191,7 +267,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
   const clubLeagues = useMemo(() => LEAGUES.filter((l) => !l.isNational), []);
   const transferClubs = useMemo(() => TEAMS.filter((t) => t.leagueId !== 'selecoes'), []);
 
-  const [careerKind, setCareerKind] = useState<'select' | 'manager' | 'player'>('select');
+  const [careerKind, setCareerKind] = useState<'select' | 'manager' | 'player' | 'peneira' | 'peneira_result'>('select');
   const [managerSave, setManagerSave] = useState<ManagerSave | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_MANAGER_KEY);
@@ -249,6 +325,17 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
   const [pHair, setPHair] = useState<HairStyleId>('platinum_fade');
   const [pHairCol, setPHairCol] = useState('#f5f5f4');
   const [pBoots, setPBoots] = useState('#facc15');
+  const [pBeard, setPBeard] = useState(false);
+
+  // Peneira & Signing Ceremony state
+  const [peneiraSide, setPeneiraSide] = useState<'laranja' | 'rosa'>('laranja');
+  const [peneiraOutcome, setPeneiraOutcome] = useState<PeneiraOutcome | null>(null);
+  const [signingCeremony, setSigningCeremony] = useState<{
+    club: TeamSpec;
+    player: PlayerSpec;
+    salary: number;
+    mode: 'peneira' | 'transfer';
+  } | null>(null);
 
   useEffect(() => {
     if (managerSave) localStorage.setItem(STORAGE_MANAGER_KEY, JSON.stringify(managerSave));
@@ -288,25 +375,126 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
     setStatusNote('');
   };
 
-  const startPlayerCareer = () => {
-    const club = setupLeagueClubs.find((t) => t.id === setupClubId) || setupLeagueClubs[0];
-    const startOvr = Math.max(54, Math.min(76, club.ovr + 4));
-    const custom: PlayerSpec = {
-      num: pNum,
-      name: pName.trim() || 'Craque',
-      role: pRole,
-      skin: pSkin,
-      hair: pHair,
-      hairColor: pHairCol,
-      boots: pBoots,
-      ovr: startOvr,
-      pace: startOvr + 1,
-      shooting: startOvr,
-      passing: startOvr - 1,
-      dribbling: startOvr + 1
+  const buildCustomProspect = (ovrValue = 58): PlayerSpec => ({
+    num: pNum,
+    name: pName.trim() || 'Craque',
+    role: pRole,
+    skin: pSkin,
+    hair: pHair,
+    hairColor: pHairCol,
+    beard: pBeard,
+    boots: pBoots,
+    ovr: ovrValue,
+    pace: ovrValue + 2,
+    shooting: ovrValue + (pRole === 'ATA' ? 2 : 0),
+    passing: ovrValue + (pRole === 'MEI' ? 2 : 0),
+    dribbling: ovrValue + 1
+  });
+
+  const enterPeneira = () => {
+    const side: 'laranja' | 'rosa' = Math.random() < 0.5 ? 'laranja' : 'rosa';
+    AudioFX.playSelectBeep(true);
+    Narrator.speak(
+      `Atenção! Joguem bem para serem contratados! Você está no Time ${side === 'laranja' ? 'Laranja' : 'Rosa'}!`,
+      true
+    );
+    setPeneiraSide(side);
+    setPeneiraOutcome(null);
+    setCareerKind('peneira');
+  };
+
+  const launchPeneiraMatch = () => {
+    const custom = buildCustomProspect(58);
+    const slotIdx = custom.role === 'ZAG' ? 1 : custom.role === 'MEI' ? 2 : 4;
+    const userTeamBase = peneiraSide === 'laranja' ? PENEIRA_TEAM_LARANJA : PENEIRA_TEAM_ROSA;
+    const oppTeamBase = peneiraSide === 'laranja' ? PENEIRA_TEAM_ROSA : PENEIRA_TEAM_LARANJA;
+    const userTeam: TeamSpec = {
+      ...userTeamBase,
+      players: userTeamBase.players.map((pl, i) => (i === slotIdx ? custom : pl))
     };
+
+    AudioFX.playWhistle('kickoff');
+    onStartMatch(
+      {
+        mode: 'career_player',
+        homeTeam: userTeam,
+        awayTeam: oppTeamBase,
+        homeUseAway: false,
+        awayUseAway: false,
+        difficulty: setupDiff,
+        matchDurationSec: 90,
+        weather: 'sunny',
+        lockedPlayerSlot: slotIdx,
+        customPlayer: custom
+      },
+      (res) => {
+        const won = res.homeScore > res.awayScore;
+        const greatPlay =
+          res.playerRating >= 7.4 ||
+          res.userGoals >= 2 ||
+          (won && (res.userGoals >= 1 || res.userAssists >= 1));
+        const goodPlay =
+          greatPlay ||
+          res.playerRating >= 6.5 ||
+          res.userGoals >= 1 ||
+          res.userAssists >= 1 ||
+          res.userPasses >= 4 ||
+          won;
+
+        const serieC = TEAMS.filter((t) => t.leagueId === 'br_c').sort(() => Math.random() - 0.5);
+        const serieD = TEAMS.filter((t) => t.leagueId === 'br_d').sort(() => Math.random() - 0.5);
+
+        const makeOffer = (club: TeamSpec, divisionLabel: 'Série C' | 'Série D'): PeneiraOffer => ({
+          club,
+          divisionLabel,
+          salary: calcPlayerSalary(Math.max(52, club.ovr + (greatPlay ? 4 : 0)))
+        });
+
+        let tier: PeneiraOutcome['tier'] = 'discreto';
+        let scoutComment =
+          'Olheiro Marcos: Você ficou muito apagado na peneira hoje. Mesmo assim, times da Série D querem apostar no seu potencial — ou você pode refazer o teste!';
+        let offers: PeneiraOffer[] = serieD.slice(0, 2).map((c) => makeOffer(c, 'Série D'));
+        let finalOvr = 57;
+
+        if (greatPlay) {
+          tier = 'excelente';
+          scoutComment =
+            'Olheiro Marcos: Espetacular! Você chamou a atenção de todo mundo na arquibancada. Chegaram propostas fortes da Série C e da Série D!';
+          offers = [
+            ...serieC.slice(0, 2).map((c) => makeOffer(c, 'Série C')),
+            ...serieD.slice(0, 2).map((c) => makeOffer(c, 'Série D'))
+          ];
+          finalOvr = 62;
+        } else if (goodPlay) {
+          tier = 'bom';
+          scoutComment =
+            'Olheiro Marcos: Boa exibição na peneira! Clubes da Série C e da Série D aprovaram sua atuação e enviaram contrato oficial.';
+          offers = [
+            ...serieC.slice(0, 1).map((c) => makeOffer(c, 'Série C')),
+            ...serieD.slice(0, 2).map((c) => makeOffer(c, 'Série D'))
+          ];
+          finalOvr = 59;
+        }
+
+        const prospectPlayer = buildCustomProspect(finalOvr);
+        setPeneiraOutcome({
+          side: peneiraSide,
+          result: res,
+          tier,
+          scoutComment,
+          offers,
+          prospectPlayer
+        });
+        setCareerKind('peneira_result');
+      }
+    );
+  };
+
+  const finalizeSignedClub = (club: TeamSpec, custom: PlayerSpec, salary: number) => {
+    const clubLeagueId = club.leagueId || 'br_d';
+    const leagueClubs = TEAMS.filter((t) => t.leagueId === clubLeagueId);
     const save: PlayerSave = {
-      leagueId: setupLeagueId,
+      leagueId: clubLeagueId,
       clubId: club.id,
       difficulty: setupDiff,
       round: 0,
@@ -314,12 +502,12 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       xp: 150,
       goals: 0,
       assists: 0,
-      salary: calcPlayerSalary(startOvr),
+      salary,
       ratings: [],
       tactic: 'equilibrado',
       custom,
-      points: initTable(setupLeagueClubs),
-      schedule: buildLeagueSchedule(setupLeagueClubs)
+      points: initTable(leagueClubs),
+      schedule: buildLeagueSchedule(leagueClubs)
     };
     try {
       localStorage.setItem(STORAGE_PLAYER_KEY, JSON.stringify(save));
@@ -327,6 +515,8 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
       /* ignore quota */
     }
     setPlayerSave(save);
+    setSigningCeremony(null);
+    setPeneiraOutcome(null);
     setLastMatchBanner(null);
     setCareerKind('player');
     setHubTab('hub');
@@ -415,16 +605,7 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
   // ==================== CAREER SELECTOR SCREEN ====================
   if (careerKind === 'select') {
     const previewClub = setupLeagueClubs.find((t) => t.id === setupClubId) || setupLeagueClubs[0];
-    const customPreview: PlayerSpec = {
-      num: pNum,
-      name: pName || 'Craque',
-      role: pRole,
-      skin: pSkin,
-      hair: pHair,
-      hairColor: pHairCol,
-      boots: pBoots,
-      ovr: 75
-    };
+    const customPreview: PlayerSpec = buildCustomProspect(58);
 
     return (
       <div className="w-full max-w-5xl mx-auto bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
@@ -551,15 +732,15 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             </button>
           </div>
 
-          {/* Player Creator for Player Career */}
+          {/* Player Creator for Peneira + Player Career */}
           <div className="bg-slate-900/70 border border-white/10 rounded-xl p-4 space-y-3.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">2. Criar Meu Jogador</div>
-                <div className="text-[11px] text-slate-400">Personalize visual, posição e chuteira</div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-sky-300">2. Editar Meu Jogador · Peneira</div>
+                <div className="text-[11px] text-slate-400">Personalize seu craque antes do teste no Time Laranja ou Rosa</div>
               </div>
               <div className="bg-slate-950/80 border border-white/10 rounded-xl px-3 py-1">
-                <PlayerSpritePreview player={customPreview} team={previewClub} className="w-12 h-14" spriteScale={1.55} />
+                <PlayerSpritePreview player={customPreview} team={PENEIRA_TEAM_LARANJA} className="w-12 h-14" spriteScale={1.55} />
               </div>
             </div>
 
@@ -598,7 +779,9 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               <select value={pHair} onChange={(e) => setPHair(e.target.value as HairStyleId)} className="bg-slate-950 border border-white/15 rounded-lg px-2 py-2 text-white font-bold">
                 <option value="platinum_fade">Platinado</option>
                 <option value="short_fade">Degradê Curto</option>
+                <option value="short_parted">Clássico</option>
                 <option value="curly_afro">Cacheado</option>
+                <option value="curly_tips">Luzes Cacheado</option>
                 <option value="dreads">Dreads</option>
                 <option value="mohawk">Moicano</option>
                 <option value="shaggy">Longo</option>
@@ -606,23 +789,36 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <label className="flex items-center justify-between bg-slate-950 border border-white/15 rounded-lg px-3 py-1.5">
-                <span className="text-slate-300 font-bold">Cor Cabelo</span>
-                <input type="color" value={pHairCol} onChange={(e) => setPHairCol(e.target.value)} className="w-7 h-6 bg-transparent border-0 cursor-pointer" />
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <label className="flex items-center justify-between bg-slate-950 border border-white/15 rounded-lg px-2.5 py-1.5">
+                <span className="text-slate-300 font-bold">Cabelo</span>
+                <input type="color" value={pHairCol} onChange={(e) => setPHairCol(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
               </label>
-              <label className="flex items-center justify-between bg-slate-950 border border-white/15 rounded-lg px-3 py-1.5">
+              <label className="flex items-center justify-between bg-slate-950 border border-white/15 rounded-lg px-2.5 py-1.5">
                 <span className="text-slate-300 font-bold">Chuteira</span>
-                <input type="color" value={pBoots} onChange={(e) => setPBoots(e.target.value)} className="w-7 h-6 bg-transparent border-0 cursor-pointer" />
+                <input type="color" value={pBoots} onChange={(e) => setPBoots(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
               </label>
+              <button
+                type="button"
+                onClick={() => setPBeard((v) => !v)}
+                className={`rounded-lg border px-2.5 py-1.5 font-bold cursor-pointer transition ${
+                  pBeard ? 'bg-amber-400 text-slate-950 border-amber-300' : 'bg-slate-950 text-slate-300 border-white/15'
+                }`}
+              >
+                Barba: {pBeard ? 'Sim' : 'Não'}
+              </button>
+            </div>
+
+            <div className="bg-slate-950/75 border border-white/10 rounded-lg px-3 py-2 text-[11px] text-slate-300">
+              Você começará na <strong className="text-amber-300">Peneira Oficial</strong> (Time Laranja vs Time Rosa). Jogue bem para receber contrato da <strong className="text-emerald-300">Série C</strong> ou <strong className="text-emerald-300">Série D</strong>!
             </div>
 
             <button
               type="button"
-              onClick={startPlayerCareer}
+              onClick={enterPeneira}
               className="w-full min-h-[46px] rounded-xl bg-sky-600 hover:bg-sky-500 text-sm font-extrabold text-white cursor-pointer shadow-lg transition"
             >
-              Iniciar Carreira de Jogador ({previewClub.abbr})
+              Ir para a Peneira →
             </button>
           </div>
         </div>
@@ -638,6 +834,276 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             setSetupClubId(team.id);
           }}
           onClose={() => setCrestPickerOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  // ==================== PENEIRA TRYOUT BRIEFING (LARANJA vs ROSA) ====================
+  if (careerKind === 'peneira') {
+    const isLaranja = peneiraSide === 'laranja';
+    const userTryoutTeam = isLaranja ? PENEIRA_TEAM_LARANJA : PENEIRA_TEAM_ROSA;
+    const oppTryoutTeam = isLaranja ? PENEIRA_TEAM_ROSA : PENEIRA_TEAM_LARANJA;
+    const customProspect = buildCustomProspect(58);
+    const slotIdx = customProspect.role === 'ZAG' ? 1 : customProspect.role === 'MEI' ? 2 : 4;
+    const lineUp = userTryoutTeam.players.map((pl, idx) => (idx === slotIdx ? customProspect : pl));
+
+    return (
+      <div className="w-full max-w-4xl mx-auto bg-slate-950/95 backdrop-blur-xl border border-white/15 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+          <div>
+            <h2 className="font-display text-xl sm:text-2xl font-black text-amber-400 tracking-tight uppercase">
+              Peneira de Avaliação · Base Brasileira
+            </h2>
+            <p className="text-xs text-slate-400">
+              Olheiros da Série C e da Série D estão na arquibancada observando você em campo
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCareerKind('select')}
+            className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white cursor-pointer"
+          >
+            Editar Jogador
+          </button>
+        </div>
+
+        {/* Olheiro Dialogue Box */}
+        <div className="bg-slate-900/90 border border-amber-400/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
+          <div className="bg-slate-950 border border-white/10 rounded-xl p-2 shrink-0">
+            <ScoutPortrait speaking className="w-24 h-28" />
+          </div>
+          <div className="space-y-2.5 text-center sm:text-left flex-1">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+              Olheiro Marcos · Observador Técnico
+            </div>
+            <p className="font-display text-lg sm:text-xl font-black text-white leading-snug">
+              &ldquo;Atenção, molecada! Joguem bem para serem contratados!&rdquo;
+            </p>
+            <p className="text-sm text-slate-200">
+              &ldquo;#{customProspect.num} {customProspect.name}, vista o colete agora: você vai jogar no{' '}
+              <strong
+                className={
+                  isLaranja
+                    ? 'text-orange-400 font-black uppercase'
+                    : 'text-pink-400 font-black uppercase'
+                }
+              >
+                {isLaranja ? 'TIME LARANJA' : 'TIME ROSA'}
+              </strong>
+              !&rdquo;
+            </p>
+          </div>
+        </div>
+
+        {/* Assigned Team Card vs Opponent */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            className={`rounded-2xl border p-4 space-y-3 ${
+              isLaranja
+                ? 'bg-gradient-to-b from-orange-950/60 to-slate-900 border-orange-400/60'
+                : 'bg-gradient-to-b from-pink-950/60 to-slate-900 border-pink-400/60'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Seu Time na Peneira
+                </div>
+                <div className="font-display text-lg font-black text-white flex items-center gap-2">
+                  <span>{userTryoutTeam.name}</span>
+                  <KitSwatch team={userTryoutTeam} className="w-6 h-6" />
+                </div>
+              </div>
+              <PlayerSpritePreview player={customProspect} team={userTryoutTeam} className="w-12 h-14" spriteScale={1.65} />
+            </div>
+
+            <div className="space-y-1.5">
+              {lineUp.map((pl, i) => {
+                const isMe = i === slotIdx;
+                return (
+                  <div
+                    key={pl.num + pl.name + i}
+                    className={`flex items-center justify-between px-3 py-1.5 rounded-lg text-xs ${
+                      isMe
+                        ? 'bg-white text-slate-950 font-black'
+                        : 'bg-slate-950/70 text-slate-200 font-semibold'
+                    }`}
+                  >
+                    <span>
+                      #{pl.num} {pl.name} ({pl.role}) {isMe ? '· VOCÊ' : ''}
+                    </span>
+                    <span className="font-mono">OVR {pl.ovr}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-4 flex flex-col justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Adversário do Teste
+                  </div>
+                  <div className="font-display text-lg font-black text-white flex items-center gap-2">
+                    <span>{oppTryoutTeam.name}</span>
+                    <KitSwatch team={oppTryoutTeam} className="w-6 h-6" />
+                  </div>
+                </div>
+                <span className="font-mono text-xs font-bold text-slate-300">5v5 · 90s</span>
+              </div>
+
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Faça gols, dê assistências, acerte passes e vença o jogo para impressionar os olheiros. Notas altas garantem propostas melhores na <strong className="text-amber-300">Série C</strong> e na <strong className="text-emerald-300">Série D</strong>!
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold text-slate-400">Dificuldade da Peneira</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(Object.keys(DIFFICULTIES) as DifficultyId[]).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setSetupDiff(d)}
+                    className={`min-h-[34px] rounded-lg border text-xs font-bold cursor-pointer ${
+                      setupDiff === d
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-slate-950 text-slate-300 border-white/10'
+                    }`}
+                  >
+                    {DIFFICULTIES[d].label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={launchPeneiraMatch}
+                className={`w-full min-h-[48px] rounded-xl text-sm font-black uppercase tracking-wide text-slate-950 shadow-xl cursor-pointer transition mt-2 ${
+                  isLaranja
+                    ? 'bg-gradient-to-r from-orange-400 to-amber-400 hover:from-orange-300 hover:to-amber-300'
+                    : 'bg-gradient-to-r from-pink-400 to-rose-400 hover:from-pink-300 hover:to-rose-300'
+                }`}
+              >
+                Entrar em Campo ({userTryoutTeam.name}) →
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== PENEIRA SCOUT EVALUATION & SERIE C / D OFFERS ====================
+  if (careerKind === 'peneira_result' && peneiraOutcome) {
+    const isLaranja = peneiraOutcome.side === 'laranja';
+    const userTryoutTeam = isLaranja ? PENEIRA_TEAM_LARANJA : PENEIRA_TEAM_ROSA;
+    const oppTryoutTeam = isLaranja ? PENEIRA_TEAM_ROSA : PENEIRA_TEAM_LARANJA;
+    const { result, scoutComment, offers, prospectPlayer, tier } = peneiraOutcome;
+
+    return (
+      <div className="w-full max-w-4xl mx-auto bg-slate-950/95 backdrop-blur-xl border border-white/15 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+          <div>
+            <h2 className="font-display text-xl sm:text-2xl font-black text-amber-400 uppercase">
+              Resultado da Peneira
+            </h2>
+            <p className="text-xs text-slate-400 tabular-nums">
+              {userTryoutTeam.name} {result.homeScore} x {result.awayScore} {oppTryoutTeam.name} · Sua Nota: <strong className="text-white">{result.playerRating}</strong> · Gols: {result.userGoals} · Assistências: {result.userAssists}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={enterPeneira}
+            className="min-h-[38px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-amber-300 cursor-pointer"
+          >
+            Refazer Peneira
+          </button>
+        </div>
+
+        {/* Scout Evaluation Speech */}
+        <div
+          className={`rounded-2xl border p-4 flex flex-col sm:flex-row items-center gap-4 ${
+            tier === 'excelente'
+              ? 'bg-emerald-950/55 border-emerald-400/50'
+              : tier === 'bom'
+              ? 'bg-sky-950/55 border-sky-400/50'
+              : 'bg-amber-950/45 border-amber-400/45'
+          }`}
+        >
+          <div className="bg-slate-950 border border-white/10 rounded-xl p-2 shrink-0">
+            <ScoutPortrait speaking className="w-20 h-24" />
+          </div>
+          <div className="space-y-1.5 text-center sm:text-left">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+              Avaliação Final do Olheiro · OVR Inicial {prospectPlayer.ovr}
+            </div>
+            <p className="text-sm sm:text-base font-bold text-white leading-snug">{scoutComment}</p>
+          </div>
+        </div>
+
+        {/* Contract Offers from Série C and Série D */}
+        <div className="space-y-2.5">
+          <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+            Propostas de Contrato Recebidas ({offers.length})
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {offers.map((offer) => (
+              <div
+                key={offer.club.id}
+                className="bg-slate-900 border border-white/15 hover:border-amber-400 rounded-xl p-4 flex items-center justify-between gap-3 transition"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <ClubCrest team={offer.club} className="w-11 h-11 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-extrabold text-emerald-300">
+                      Brasileirão {offer.divisionLabel}
+                    </div>
+                    <div className="font-display text-base font-black text-white truncate">
+                      {offer.club.name}
+                    </div>
+                    <div className="text-xs text-slate-400 font-mono tabular-nums">
+                      OVR {offer.club.ovr} · R$ {offer.salary}k/sem
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSigningCeremony({
+                      club: offer.club,
+                      player: prospectPlayer,
+                      salary: offer.salary,
+                      mode: 'peneira'
+                    })
+                  }
+                  className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-black text-slate-950 whitespace-nowrap shrink-0 cursor-pointer shadow"
+                >
+                  Assinar Contrato
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <SigningPresentationModal
+          open={signingCeremony !== null}
+          player={signingCeremony?.player || prospectPlayer}
+          club={signingCeremony?.club || offers[0].club}
+          salary={signingCeremony?.salary || offers[0].salary}
+          headline={
+            signingCeremony
+              ? `${signingCeremony.player.name} fecha com o ${signingCeremony.club.name}!`
+              : undefined
+          }
+          confirmLabel="Iniciar Carreira no Clube →"
+          onConfirm={() => {
+            if (!signingCeremony) return;
+            finalizeSignedClub(signingCeremony.club, signingCeremony.player, signingCeremony.salary);
+          }}
         />
       </div>
     );
@@ -1725,7 +2191,14 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
                     </div>
                     <button
                       type="button"
-                      onClick={() => setPlayerSave({ ...playerSave, clubId: offer.id, salary: salaryOffer })}
+                      onClick={() =>
+                        setSigningCeremony({
+                          club: offer,
+                          player: playerSave.custom,
+                          salary: salaryOffer,
+                          mode: 'transfer'
+                        })
+                      }
                       className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold cursor-pointer"
                     >
                       Assinar
@@ -1736,6 +2209,40 @@ export const CareerView: React.FC<Props> = ({ defaultDifficulty = 'amador', onSt
             )}
           </div>
         </div>
+
+        <SigningPresentationModal
+          open={signingCeremony !== null}
+          player={signingCeremony?.player || playerSave.custom}
+          club={signingCeremony?.club || club}
+          salary={signingCeremony?.salary || playerSave.salary}
+          headline={
+            signingCeremony
+              ? `${signingCeremony.player.name} é apresentado no ${signingCeremony.club.name}!`
+              : undefined
+          }
+          confirmLabel="Vestir a Camisa →"
+          onConfirm={() => {
+            if (!signingCeremony) return;
+            const targetClub = signingCeremony.club;
+            const nextLeagueId = targetClub.leagueId || playerSave.leagueId || 'br_d';
+            const sameLeague = nextLeagueId === (playerSave.leagueId || club.leagueId);
+            const nextLeagueClubs = TEAMS.filter((t) => t.leagueId === nextLeagueId);
+            setPlayerSave({
+              ...playerSave,
+              clubId: targetClub.id,
+              leagueId: nextLeagueId,
+              salary: signingCeremony.salary,
+              ...(sameLeague
+                ? {}
+                : {
+                    round: 0,
+                    points: initTable(nextLeagueClubs),
+                    schedule: buildLeagueSchedule(nextLeagueClubs)
+                  })
+            });
+            setSigningCeremony(null);
+          }}
+        />
       </div>
     );
   }
