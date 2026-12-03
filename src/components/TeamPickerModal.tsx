@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AudioFX } from '../audio/sound';
-import { LEAGUES, TEAMS } from '../data/leagues';
+import { getAllLeagues, getAllTeams, subscribeCustomStudio } from '../data/customStudio';
 import { LeagueSpec, TeamSpec } from '../types';
 import { ClubCrest, KitSwatch } from './ClubPreview';
 
@@ -25,8 +25,11 @@ export const TeamPickerModal: React.FC<TeamPickerModalProps> = ({
   onSelect,
   onClose
 }) => {
-  const availableLeagues = useMemo(() => leagues || LEAGUES, [leagues]);
-  const availableTeams = useMemo(() => teams || TEAMS, [teams]);
+  const [studioTick, setStudioTick] = useState(0);
+  useEffect(() => subscribeCustomStudio(() => setStudioTick((v) => v + 1)), []);
+
+  const availableLeagues = useMemo(() => leagues || getAllLeagues(), [leagues, studioTick]);
+  const availableTeams = useMemo(() => teams || getAllTeams(), [teams, studioTick]);
 
   const [leagueId, setLeagueId] = useState<string>(
     initialLeagueId || availableLeagues[0]?.id || 'brasileirao'

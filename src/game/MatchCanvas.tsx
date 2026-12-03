@@ -4,8 +4,11 @@ import { AudioFX } from '../audio/sound';
 import { ClubCrest } from '../components/ClubPreview';
 import { MobileControls, TouchInputState, createEmptyTouchInput } from '../components/MobileControls';
 import { ManageablePlayer, TeamManagementModal } from '../components/TeamManagementModal';
-import { DIFFICULTIES, getTeamBench } from '../data/leagues';
+import { DIFFICULTIES } from '../data/leagues';
+import { buildMatchStarters, getGameSettings, saveGameSettings } from '../data/customStudio';
+import { getTeamBench } from '../data/leagues';
 import {
+  CameraZoomMode,
   CelebrateVariant,
   FormationId,
   MatchConfig,
@@ -13,7 +16,9 @@ import {
   MentalityId,
   OnlineGuestInput,
   OnlineSyncedState,
+  PlayerAction,
   PlayerSpec,
+  SquadFormat,
   TeamSpec,
   WeatherId
 } from '../types';
@@ -50,7 +55,7 @@ interface PlayerEntity {
   dirY: number;
   animTime: number;
   frame: number;
-  action: 'idle' | 'run' | 'kick' | 'tackle' | 'dive' | 'celebrate' | 'volley';
+  action: PlayerAction;
   actionTimer: number;
   tackleCooldown: number;
   stunTimer: number;
@@ -191,6 +196,47 @@ const FORMATION_COORDS: Record<FormationId, { key: string; x: number; y: number 
   ]
 };
 
+const FORMATION_COORDS_6V6: Record<FormationId, { key: string; x: number; y: number }[]> = {
+  '4-3-3': [
+    { key: 'GOL', x: -455, y: 0 },
+    { key: 'ZAG', x: -295, y: 0 },
+    { key: 'MEI1', x: -145, y: -102 },
+    { key: 'MEI2', x: -145, y: 102 },
+    { key: 'ATA', x: -44, y: -42 },
+    { key: 'ATA2', x: -44, y: 42 }
+  ],
+  '4-4-2': [
+    { key: 'GOL', x: -455, y: 0 },
+    { key: 'ZAG', x: -315, y: -62 },
+    { key: 'MEI1', x: -155, y: -112 },
+    { key: 'MEI2', x: -145, y: 112 },
+    { key: 'ATA', x: -42, y: 0 },
+    { key: 'ZAG2', x: -315, y: 62 }
+  ],
+  '4-2-3-1': [
+    { key: 'GOL', x: -455, y: 0 },
+    { key: 'ZAG', x: -305, y: 0 },
+    { key: 'MEI1', x: -190, y: -76 },
+    { key: 'MEI2', x: -140, y: 88 },
+    { key: 'ATA', x: -32, y: 0 },
+    { key: 'MEI3', x: -108, y: 0 }
+  ],
+  '3-5-2': [
+    { key: 'GOL', x: -455, y: 0 },
+    { key: 'ZAG', x: -285, y: 0 },
+    { key: 'MEI1', x: -125, y: -128 },
+    { key: 'MEI2', x: -125, y: 128 },
+    { key: 'ATA', x: -42, y: -46 },
+    { key: 'ATA2', x: -42, y: 46 }
+  ]
+};
+
+const ZOOM_LABELS: Record<CameraZoomMode, string> = {
+  close: 'Perto',
+  normal: 'Padrão',
+  wide: 'Aberto'
+};
+
 const REFEREE_SPEC: PlayerSpec = {
   num: 0,
   name: 'Árbitro',
@@ -283,8 +329,12 @@ export const MatchCanvas: React.FC<Props> = ({
     config.mentality ||
     (config.tactic === 'ofensivo' ? 'pressao_alta' : config.tactic === 'retranca' ? 'retranca' : 'equilibrado');
 
+  const squadSize: SquadFormat = config.squadSize === 6 && !isTrainingMode ? 6 : 5;
   const [formation, setFormation] = useState<FormationId>(config.formation || '4-3-3');
   const [mentality, setMentality] = useState<MentalityId>(initialMentality);
+  const [cameraZoom, setCameraZoom] = useState<CameraZoomMode>(
+    () => config.cameraZoom ?? getGameSettings().cameraZoom
+  );
   const weather: WeatherId = config.weather || 'sunny';
 
   const initialBench = useMemo(() => getTeamBench(config.homeTeam), [config.homeTeam]);
@@ -329,6 +379,7 @@ export const MatchCanvas: React.FC<Props> = ({
   const trainingAttackPosRef = useRef(false);
   const formationRef = useRef<FormationId>(formation);
   const mentalityRef = useRef<MentalityId>(mentality);
+  const cameraZoomRef = useRef<CameraZoomMode>(cameraZoom);
   const benchListRef = useRef<PlayerSpec[]>(initialBench);
   const pendingSubRef = useRef<{ starterIdx: number; benchIdx: number } | null>(null);
   const onFinishRef = useRef(onFinish);
@@ -352,6 +403,17 @@ export const MatchCanvas: React.FC<Props> = ({
   useEffect(() => {
     mentalityRef.current = mentality;
   }, [mentality]);
+
+  useEffect(() => {
+    cameraZoomRef.current = cameraZoom;
+  }, [cameraZoom]);
+
+  const cycleCameraZoom = () => {
+    const order: CameraZoomMode[] = ['close', 'normal', 'wide'];
+    const next = order[(order.indexOf(cameraZoom) + 1) % order.length];
+    setCameraZoom(next);
+    saveGameSettings({ cameraZoom: next });
+  };
 
   useEffect(() => {
     setMuted(AudioFX.isMuted());
@@ -422,15 +484,18 @@ export const MatchCanvas: React.FC<Props> = ({
 
     const getMentalityOffset = (m: MentalityId) => (m === 'pressao_alta' ? 48 : m === 'retranca' ? -45 : 0);
 
+    const activeSquadSize: SquadFormat = config.squadSize === 6 && !isTraining ? 6 : 5;
+
     const buildTeam = (team: TeamSpec, side: 'home' | 'away', useAway: boolean): PlayerEntity[] => {
       const dir = side === 'home' ? 1 : -1;
+      const coordsTable = activeSquadSize === 6 ? FORMATION_COORDS_6V6 : FORMATION_COORDS;
       const coords =
         side === 'home'
-          ? FORMATION_COORDS[formationRef.current] || FORMATION_COORDS['4-3-3']
-          : FORMATION_COORDS['4-3-3'];
+          ? coordsTable[formationRef.current] || coordsTable['4-3-3']
+          : coordsTable['4-3-3'];
       const tacOff = side === 'home' ? getMentalityOffset(mentalityRef.current) : 0;
 
-      const safePlayers = team.players && team.players.length > 0 ? team.players : [REFEREE_SPEC];
+      const safePlayers = buildMatchStarters(team, activeSquadSize);
       const list = safePlayers.map((p, idx) => {
         const spec = side === 'home' && idx === lockedIdx && config.customPlayer ? config.customPlayer : p;
         const form = coords[idx] || coords[coords.length - 1];
@@ -525,6 +590,8 @@ export const MatchCanvas: React.FC<Props> = ({
       elapsed: 0,
       stateTimer: 0,
       hitstop: 0,
+      slowMoTimer: 0,
+      slowMoScale: 1,
       shakeTime: 0,
       shakeMag: 0,
       netRippleLeft: 0,
@@ -626,11 +693,12 @@ export const MatchCanvas: React.FC<Props> = ({
     };
 
     const applyFormationAndMentality = () => {
-      const coords = FORMATION_COORDS[formationRef.current];
+      const coordsTable = activeSquadSize === 6 ? FORMATION_COORDS_6V6 : FORMATION_COORDS;
+      const coords = coordsTable[formationRef.current] || coordsTable['4-3-3'];
       const tacOff = getMentalityOffset(mentalityRef.current);
       for (const pl of g.players) {
         if (pl.side !== 'home' || pl.ejected) continue;
-        const form = coords[pl.slotIdx] || coords[4];
+        const form = coords[pl.slotIdx] || coords[coords.length - 1];
         pl.homeX = Math.max(-460, Math.min(460, form.x + (pl.slotIdx > 0 ? tacOff : 0)));
         pl.homeY = form.y;
       }
@@ -1157,19 +1225,27 @@ export const MatchCanvas: React.FC<Props> = ({
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
 
-    // 2.5D Pixel Art Perspective Projection (640x360 crisp internal resolution)
+    // 2.5D Pixel Art Perspective Projection (640x360 crisp internal resolution) + 3-tier Zoom
     const worldToScreen = (wx: number, wy: number, wz = 0, camOverride?: { x: number; y: number }) => {
       const cx = camOverride ? camOverride.x : g.camX;
       const cy = camOverride ? camOverride.y : g.camY;
       const dx = wx - cx;
       const dy = wy - cy;
+      const zMode = cameraZoomRef.current;
+      const zoomMult = zMode === 'close' ? 1.18 : zMode === 'wide' ? 0.84 : 1.0;
       const persp = Math.max(0.55, 1 + dy * 0.00072);
       const yFactor = 0.94 + dy * 0.00018;
       return {
-        x: Math.round(CANVAS_W * 0.5 + dx * 0.72 * persp),
-        y: Math.round(203 + dy * 0.49 * yFactor - wz * 1.05 * persp),
-        scale: persp
+        x: Math.round(CANVAS_W * 0.5 + dx * 0.72 * persp * zoomMult),
+        y: Math.round(203 + (dy * 0.49 * yFactor - wz * 1.05 * persp) * zoomMult),
+        scale: persp * zoomMult
       };
+    };
+
+    const triggerSlowMo = (scale: number, duration: number) => {
+      if (isOnline) return;
+      g.slowMoScale = Math.min(g.slowMoScale, scale);
+      g.slowMoTimer = Math.max(g.slowMoTimer, duration);
     };
 
     const triggerShake = (mag: number, time: number) => {
@@ -1354,13 +1430,28 @@ export const MatchCanvas: React.FC<Props> = ({
       shooter: PlayerEntity,
       power: number,
       aimY: number,
-      isVolley = false,
+      acroOrVolley: boolean | 'normal' | 'volley' | 'bicycle' | 'diving_header' | 'scorpion' = false,
       curveAmount = 0
     ) => {
       const attackDir =
         isTraining && shooter.dirX < -0.2 && shooter.x < -25 ? -1 : shooter.side === 'home' ? 1 : -1;
       const goalX = PITCH.halfW * attackDir;
       const oppGk = g.players.find((o) => !o.ejected && o.side !== shooter.side && o.slot === 'GOL');
+
+      let acroKind: 'normal' | 'volley' | 'bicycle' | 'diving_header' | 'scorpion' = 'normal';
+      if (acroOrVolley === true) {
+        if (g.ball.z >= 15) {
+          const roll = Math.random();
+          acroKind = roll < 0.56 ? 'bicycle' : roll < 0.78 ? 'scorpion' : 'volley';
+        } else if (g.ball.z >= 6) {
+          acroKind = Math.random() < 0.6 ? 'diving_header' : 'volley';
+        } else {
+          acroKind = 'volley';
+        }
+      } else if (acroOrVolley && acroOrVolley !== 'normal') {
+        acroKind = acroOrVolley;
+      }
+      const isAcro = acroKind !== 'normal';
 
       let targetY: number;
       if (shooter.side === 'away' && !hasHumanAway) {
@@ -1384,8 +1475,9 @@ export const MatchCanvas: React.FC<Props> = ({
       const dx = goalX - g.ball.x;
       const dy = targetY - g.ball.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const spd = Math.max(305, 365 + p * 285 + shotBoost + (isVolley ? 48 : 0));
-      const finCurve = curveAmount !== 0 ? curveAmount : aimY !== 0 ? -aimY * 32 : 0;
+      const acroSpeedBonus = acroKind === 'bicycle' ? 68 : acroKind === 'scorpion' ? 62 : acroKind === 'diving_header' ? 54 : isAcro ? 48 : 0;
+      const spd = Math.max(305, 365 + p * 285 + shotBoost + acroSpeedBonus);
+      const finCurve = curveAmount !== 0 ? curveAmount : aimY !== 0 ? -aimY * (isAcro ? 48 : 32) : 0;
 
       g.ball.prevTouchPlayer = g.ball.lastTouchPlayer;
       g.ball.lastTouchPlayer = shooter;
@@ -1394,17 +1486,45 @@ export const MatchCanvas: React.FC<Props> = ({
       g.ball.pickupCooldown = 0.18;
       g.ball.vx = (dx / dist) * spd;
       g.ball.vy = (dy / dist) * spd;
-      g.ball.vz = isVolley ? 65 : 44 + p * 105;
+      g.ball.vz =
+        acroKind === 'bicycle'
+          ? 74
+          : acroKind === 'scorpion'
+          ? 68
+          : acroKind === 'diving_header'
+          ? 48
+          : isAcro
+          ? 65
+          : 44 + p * 105;
       g.ball.curve = finCurve;
 
-      shooter.action = isVolley ? 'volley' : 'kick';
-      shooter.actionTimer = isVolley ? 0.38 : 0.24;
+      shooter.action = acroKind !== 'normal' ? acroKind : 'kick';
+      shooter.actionTimer = isAcro ? (acroKind === 'volley' ? 0.38 : 0.48) : 0.24;
       shooter.dirX = attackDir;
 
       if (shooter.side === 'home') g.homeShots++;
       else g.awayShots++;
 
-      if (isVolley) {
+      if (acroKind === 'bicycle') {
+        g.bannerText = 'BICICLETA!';
+        g.bannerSub = `${shooter.data.name.toUpperCase()} VOOU DE COSTAS!`;
+        g.bannerTimer = 0.95;
+        triggerSlowMo(0.4, 0.45);
+        announce(`BICICLETA MONSTRUOSA DE ${shooter.data.name.toUpperCase()}! QUE LANCE DE CRAQUE!`, true);
+      } else if (acroKind === 'diving_header') {
+        g.bannerText = 'PEIXINHO!';
+        g.bannerSub = `${shooter.data.name.toUpperCase()} MERGULHOU NA BOLA!`;
+        g.bannerTimer = 0.95;
+        triggerSlowMo(0.42, 0.42);
+        announce(`PEIXINHOESPETACULAR DE ${shooter.data.name.toUpperCase()}! DE CABEÇA NO ÂNGULO!`.replace('PEIXINHOESPETACULAR', 'PEIXINHO ESPETACULAR'), true);
+      } else if (acroKind === 'scorpion') {
+        g.bannerText = 'ESCORPIÃO!';
+        g.bannerSub = `${shooter.data.name.toUpperCase()} INVENTOU ESSA!`;
+        g.bannerTimer = 0.95;
+        triggerSlowMo(0.38, 0.48);
+        announce(`CHUTE ESCORPIÃO ABSURDO DE ${shooter.data.name.toUpperCase()}! VIRALIZOU!`, true);
+      } else if (acroKind === 'volley') {
+        triggerSlowMo(0.55, 0.28);
         announce(
           pickPhrase([
             `VOLEIO ESPETACULAR DE ${shooter.data.name.toUpperCase()}!`,
@@ -1431,13 +1551,13 @@ export const MatchCanvas: React.FC<Props> = ({
         );
       }
 
-      g.photoFlash = 0.22;
+      g.photoFlash = isAcro ? 0.36 : 0.22;
       AudioFX.playKick(0.45 + p * 0.55);
-      spawnDust(g.ball.x, g.ball.y, p > 0.65 || isVolley ? 10 : 5, '#e2e8f0');
-      if (p > 0.6 || isVolley) {
-        g.hitstop = 0.035;
-        triggerShake(5.5 + p * 4.5, 0.2);
-        g.crowdExcite = Math.max(g.crowdExcite, 0.75);
+      spawnDust(g.ball.x, g.ball.y, isAcro ? 14 : p > 0.65 ? 10 : 5, isAcro ? '#fef08a' : '#e2e8f0');
+      if (p > 0.6 || isAcro) {
+        g.hitstop = isAcro ? 0.045 : 0.035;
+        triggerShake(isAcro ? 8 : 5.5 + p * 4.5, isAcro ? 0.28 : 0.2);
+        g.crowdExcite = Math.max(g.crowdExcite, isAcro ? 0.95 : 0.75);
       }
     };
 
@@ -1505,6 +1625,7 @@ export const MatchCanvas: React.FC<Props> = ({
         offender.ejected = true;
         offender.stunTimer = 999;
         g.cardBanner = { color: 'red', playerName: offender.data.name, abbr: offender.team.abbr, timer: 2.2 };
+        triggerSlowMo(0.46, 0.35);
         announce(`CARTÃO VERMELHO! ${offender.data.name} está expulso de campo!`, true);
       } else if (cardType === 'yellow') {
         g.cardBanner = { color: 'yellow', playerName: offender.data.name, abbr: offender.team.abbr, timer: 2.0 };
@@ -1753,6 +1874,7 @@ export const MatchCanvas: React.FC<Props> = ({
               b.x = gx - sideSign * 8;
               AudioFX.playPostClang();
               triggerShake(6.5, 0.18);
+              triggerSlowMo(0.45, 0.32);
               spawnDust(gx, postY, 6, '#e2e8f0');
               announce(pickPhrase(['NA TRAVE! Quase o gol!', 'EXPLODIU NO POSTE! Que susto!', 'NO FERRO! A bola beijou a trave!']), true);
             }
@@ -2089,7 +2211,13 @@ export const MatchCanvas: React.FC<Props> = ({
     };
 
     const updateSim = (rawDt: number) => {
-      const dt = Math.min(rawDt, 0.05);
+      const baseDt = Math.min(rawDt, 0.05);
+      let dt = baseDt;
+      if (g.slowMoTimer > 0 && !isOnline) {
+        g.slowMoTimer = Math.max(0, g.slowMoTimer - baseDt);
+        dt = baseDt * g.slowMoScale;
+        if (g.slowMoTimer <= 0) g.slowMoScale = 1;
+      }
 
       if (pendingSubRef.current) {
         const { starterIdx, benchIdx } = pendingSubRef.current;
@@ -2624,7 +2752,7 @@ export const MatchCanvas: React.FC<Props> = ({
       }
 
       if (g.state === 'REPLAY') {
-        g.replayAcc += dt * 32;
+        g.replayAcc += rawDt * 19;
         while (g.replayAcc >= 1) {
           g.replayAcc -= 1;
           g.replayIdx++;
@@ -2860,8 +2988,8 @@ export const MatchCanvas: React.FC<Props> = ({
         }
 
         if (p1ShootJust && p1 && p1.slot !== 'GOL' && !p1.ejected) {
-          if (!g.ball.owner && g.ball.z > 6 && p1DistToBall < 48) {
-            performShot(p1, 0.92, p1Move.iy, true);
+          if (!g.ball.owner && g.ball.z > 5 && p1DistToBall < 54) {
+            performShot(p1, 0.94, p1Move.iy, true);
             if (isTraining) {
               g.training.shotLive = true;
               g.training.shotIdleTimer = 0;
@@ -3139,7 +3267,13 @@ export const MatchCanvas: React.FC<Props> = ({
           pl.dirY = ny;
           pl.x += pl.vx * dt;
           pl.y += pl.vy * dt;
-          if (pl.action !== 'kick' && pl.action !== 'volley') pl.action = 'run';
+          const keepAction =
+            pl.action === 'kick' ||
+            pl.action === 'volley' ||
+            pl.action === 'bicycle' ||
+            pl.action === 'diving_header' ||
+            pl.action === 'scorpion';
+          if (!keepAction) pl.action = 'run';
           pl.animTime += dt * (sprinting ? 14 : 10);
           pl.frame = Math.floor(pl.animTime) % 4;
         } else {
@@ -3355,6 +3489,7 @@ export const MatchCanvas: React.FC<Props> = ({
                   b.curve = 0;
                   b.pickupCooldown = 0.26;
                   AudioFX.playKick(0.48);
+                  triggerSlowMo(0.48, 0.34);
                   spawnDust(b.x, b.y, 7, '#ffffff');
                   announce(
                     pickPhrase([
@@ -3691,6 +3826,37 @@ export const MatchCanvas: React.FC<Props> = ({
         );
       });
 
+      // Giant Pixel Stadium Jumbotron above Center Stand
+      const jumbo = worldToScreen(0, -PITCH.halfH - 186, 0, camOverride);
+      if (jumbo.x > -70 && jumbo.x < CANVAS_W + 70) {
+        const jw = 96;
+        const jh = 22;
+        const jx = jumbo.x - Math.floor(jw / 2);
+        const jy = jumbo.y - jh;
+        ctx.fillStyle = '#090f1a';
+        ctx.fillRect(jx - 2, jy - 2, jw + 4, jh + 4);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(jx, jy, jw, jh);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(jx + 3, jy + 3, jw - 6, jh - 6);
+        // Blinking corner lights
+        const flashOn = Math.floor(nowSec * 4) % 2 === 0;
+        ctx.fillStyle = flashOn ? '#facc15' : '#38bdf8';
+        ctx.fillRect(jx + 1, jy + 1, 2, 2);
+        ctx.fillRect(jx + jw - 3, jy + 1, 2, 2);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 6px Silkscreen, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          isTraining ? `${config.homeTeam.abbr} · ARENA` : `${config.homeTeam.abbr} ${g.homeScore} : ${g.awayScore} ${config.awayTeam.abbr}`,
+          jumbo.x,
+          jy + 13
+        );
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(jx + 10, jy + jh - 5, jw - 20, 1);
+        ctx.textAlign = 'left';
+      }
+
       // Pixel Stadium Floodlight Towers (Corners)
       [-430, 430].forEach((fx) => {
         const fp = worldToScreen(fx, -PITCH.halfH - 185, 0, camOverride);
@@ -3863,9 +4029,22 @@ export const MatchCanvas: React.FC<Props> = ({
         }
       });
 
-      // Pixel Security Stewards in Yellow Vests
+      // Pixel Security Stewards & Gandulas (Ballboys) around the Pitch
       [-340, -90, 90, 340].forEach((sx) => {
         drawPixelSteward(sx, -PITCH.halfH - 13, 1);
+      });
+      [-210, 210].forEach((gx) => {
+        const bp = worldToScreen(gx, -PITCH.halfH - 14, 0, camOverride);
+        if (bp.x > -12 && bp.x < CANVAS_W + 12) {
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(bp.x - 3, bp.y - 11, 6, 11);
+          ctx.fillStyle = '#22c55e';
+          ctx.fillRect(bp.x - 2, bp.y - 10, 4, 6);
+          ctx.fillStyle = '#e2b289';
+          ctx.fillRect(bp.x - 1, bp.y - 13, 3, 3);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(bp.x + 3, bp.y - 2, 3, 3);
+        }
       });
       [-1, 1].forEach((sideSign) => {
         [-170, 170].forEach((sy) => drawPixelSteward((PITCH.halfW + 46) * sideSign, sy, -sideSign));
@@ -4435,6 +4614,15 @@ export const MatchCanvas: React.FC<Props> = ({
         ctx.textAlign = 'left';
       }
 
+      // Slow-Motion / Replay Broadcast Corner Framing
+      if (g.slowMoTimer > 0 || g.state === 'REPLAY') {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.92)';
+        ctx.fillRect(10, CANVAS_H - 18, 92, 12);
+        ctx.fillStyle = '#090d16';
+        ctx.font = '700 6px Silkscreen, monospace';
+        ctx.fillText(g.state === 'REPLAY' ? 'REPLAY LENTO' : 'CÂMERA LENTA', 15, CANVAS_H - 9);
+      }
+
       ctx.restore();
 
       // Pixel-Art Tactical Radar Minimap
@@ -4781,8 +4969,15 @@ export const MatchCanvas: React.FC<Props> = ({
             )}
             <button
               type="button"
+              onClick={cycleCameraZoom}
+              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-amber-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              Zoom: {ZOOM_LABELS[cameraZoom]}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowTouchControls((v) => !v)}
-              className={`min-h-[32px] px-2 rounded-lg border-2 text-[10px] sm:text-[11px] font-bold cursor-pointer ${
+              className={`min-h-[32px] px-2 rounded-lg border-2 text-[10px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                 showTouchControls
                   ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
                   : 'border-slate-900 bg-slate-950/90 text-slate-300 hover:bg-slate-800'
@@ -4793,21 +4988,21 @@ export const MatchCanvas: React.FC<Props> = ({
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden sm:inline-flex items-center"
+              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden sm:inline-flex items-center whitespace-nowrap"
             >
               {isFullscreen ? 'Janela' : 'Tela Cheia'}
             </button>
             <button
               type="button"
               onClick={() => setVoiceOn(Narrator.setVoiceEnabled(!Narrator.isVoiceEnabled()))}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden md:inline-flex items-center"
+              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden md:inline-flex items-center whitespace-nowrap"
             >
               {voiceOn ? 'Voz: ON' : 'Voz: OFF'}
             </button>
             <button
               type="button"
               onClick={() => setMuted(AudioFX.setMuted(!AudioFX.isMuted()))}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer"
+              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               {muted ? 'Mudo' : 'Som'}
             </button>
@@ -4983,11 +5178,13 @@ export const MatchCanvas: React.FC<Props> = ({
                   <ClubCrest team={config.homeTeam} className="w-7 h-7" />
                   <div>
                     <div className="text-sm font-extrabold text-white">{config.homeTeam.name}</div>
-                    <div className="text-[11px] font-bold text-emerald-400">Esquema {formation}</div>
+                    <div className="text-[11px] font-bold text-emerald-400">
+                      Esquema {formation} ({squadSize}v{squadSize})
+                    </div>
                   </div>
                 </div>
                 <div className="space-y-1.5 text-xs">
-                  {config.homeTeam.players.map((pl) => (
+                  {buildMatchStarters(config.homeTeam, squadSize).map((pl) => (
                     <div key={pl.num + pl.name} className="flex justify-between text-slate-200">
                       <span>
                         <strong className="text-amber-400 font-mono">#{pl.num}</strong> {pl.name}
@@ -5003,11 +5200,11 @@ export const MatchCanvas: React.FC<Props> = ({
                   <ClubCrest team={config.awayTeam} className="w-7 h-7" />
                   <div>
                     <div className="text-sm font-extrabold text-white">{config.awayTeam.name}</div>
-                    <div className="text-[11px] font-bold text-rose-400">Esquema 4-3-3</div>
+                    <div className="text-[11px] font-bold text-rose-400">Esquema 4-3-3 ({squadSize}v{squadSize})</div>
                   </div>
                 </div>
                 <div className="space-y-1.5 text-xs">
-                  {config.awayTeam.players.map((pl) => (
+                  {buildMatchStarters(config.awayTeam, squadSize).map((pl) => (
                     <div key={pl.num + pl.name} className="flex justify-between text-slate-200">
                       <span>
                         <strong className="text-amber-400 font-mono">#{pl.num}</strong> {pl.name}
@@ -5035,7 +5232,7 @@ export const MatchCanvas: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Pause & 5-Player Team Management Modal */}
+      {/* Pause & Team Management Modal */}
       {paused && pauseTab === 'menu' && (
         <div className="absolute inset-0 bg-black/75 backdrop-blur-sm z-30 flex items-center justify-center p-4">
           <div className="w-full max-w-2xl bg-slate-950 border border-white/15 rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl">
@@ -5055,7 +5252,7 @@ export const MatchCanvas: React.FC<Props> = ({
                     onClick={() => setPauseTab('squad')}
                     className="min-h-[34px] px-3.5 rounded-lg text-xs font-bold cursor-pointer bg-blue-700 hover:bg-blue-600 text-white"
                   >
-                    Gerenciamento de Elenco (5v5)
+                    Gerenciamento de Elenco ({squadSize}v{squadSize})
                   </button>
                 )}
               </div>
@@ -5063,6 +5260,13 @@ export const MatchCanvas: React.FC<Props> = ({
 
             <div className="space-y-4 text-left">
               <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={cycleCameraZoom}
+                  className="min-h-[44px] px-4 rounded-xl border border-amber-400/40 bg-slate-900 text-xs font-bold text-amber-300 cursor-pointer"
+                >
+                  Zoom da Câmera: {ZOOM_LABELS[cameraZoom]}
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowTouchControls((v) => !v)}
@@ -5096,7 +5300,7 @@ export const MatchCanvas: React.FC<Props> = ({
                   <strong className="text-cyan-300">Mobile (Touch):</strong> Analógico esquerdo para mover/correr · Botões à direita para Chute, Passe, Enfiada, Cruzamento e Cortar
                 </div>
                 <div>
-                  <strong className="text-amber-400">Teclado:</strong> WASD/Setas Mover · Shift/Q Trocar/Sprint · J Passe · H Enfiada · L Cruzamento · C/E Cortar · Espaço/K Chute/Carrinho
+                  <strong className="text-amber-400">Teclado:</strong> WASD/Setas Mover · Shift/Q Trocar/Sprint · J Passe · H Enfiada · L Cruzamento/Levantar · C/E Cortar · Espaço/K Chute (aperte com a bola no ar p/ Bicicleta/Peixinho!)
                 </div>
               </div>
             </div>
@@ -5125,10 +5329,11 @@ export const MatchCanvas: React.FC<Props> = ({
         open={paused && pauseTab === 'squad'}
         team={config.homeTeam}
         useAway={config.homeUseAway}
-        starters={squadSnapshot.length === 5 ? squadSnapshot : config.homeTeam.players}
+        starters={squadSnapshot.length === squadSize ? squadSnapshot : buildMatchStarters(config.homeTeam, squadSize)}
         bench={benchList}
         formation={formation}
         mentality={mentality}
+        squadSize={squadSize}
         subsUsed={subsUsed}
         maxSubs={5}
         captainIdx={captainIdx}

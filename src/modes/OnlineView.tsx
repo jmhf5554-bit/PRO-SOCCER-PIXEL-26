@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ClubCrest, KitSwatch } from '../components/ClubPreview';
 import { TeamPickerModal } from '../components/TeamPickerModal';
 import { TEAMS, isKitClash } from '../data/leagues';
+import { findAnyTeamById, getAllTeams, getGameSettings } from '../data/customStudio';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import {
   DifficultyId,
@@ -351,10 +352,12 @@ export const OnlineView: React.FC<Props> = ({
 
   const launchRoomMatch = useCallback(
     (activeRoom: RoomStateView, myRole: 'host' | 'guest') => {
-      const homeTeam = TEAMS.find((t) => t.id === activeRoom.host.teamId) || TEAMS[0];
-      const awayTeam = TEAMS.find((t) => t.id === activeRoom.guest?.teamId) || TEAMS[1];
+      const allTeams = getAllTeams();
+      const homeTeam = findAnyTeamById(activeRoom.host.teamId) || allTeams[0];
+      const awayTeam = findAnyTeamById(activeRoom.guest?.teamId || '') || allTeams[1];
       const clash = isKitClash(homeTeam, awayTeam) && !activeRoom.host.useAway && !activeRoom.guest?.useAway;
       const bridge = buildOnlineBridge(activeRoom);
+      const gs = getGameSettings();
 
       onStartMatchRef.current(
         {
@@ -366,6 +369,8 @@ export const OnlineView: React.FC<Props> = ({
           difficulty: activeRoom.difficulty,
           weather: activeRoom.weather,
           matchDurationSec: activeRoom.durationSec,
+          squadSize: 5,
+          cameraZoom: gs.cameraZoom,
           onlineBridge: bridge
         },
         (res: MatchResult) => {

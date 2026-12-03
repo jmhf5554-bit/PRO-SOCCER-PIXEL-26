@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChampionshipTrophy, ClubCrest, KitSwatch, PlayerSpritePreview, ScoutPortrait } from '../components/ClubPreview';
 import { SigningPresentationModal } from '../components/SigningPresentationModal';
 import { TeamPickerModal } from '../components/TeamPickerModal';
-import { DIFFICULTIES, LEAGUES, TEAMS, getTeamBench, isKitClash } from '../data/leagues';
+import { DIFFICULTIES, getTeamBench, isKitClash } from '../data/leagues';
+import { findAnyTeamById, getAllLeagues, getAllTeams, getGameSettings } from '../data/customStudio';
 import { AudioFX } from '../audio/sound';
 import { Narrator } from '../audio/narrator';
 import {
@@ -117,6 +118,12 @@ interface ManagerSave {
   season: number;
   budget: number;
   morale: number;
+  boardConfidence: number;
+  fanApproval: number;
+  objectiveRank: number;
+  facilities: { training: number; stadium: number; youth: number };
+  contract: { wage: number; seasonsLeft: number; clause: number; ultimatum: boolean };
+  sacked: boolean;
   tactic: TacticId;
   formation: FormationId;
   squad: CareerPlayer[];
@@ -136,6 +143,9 @@ interface PlayerSave {
   goals: number;
   assists: number;
   salary: number;
+  contractSeasons: number;
+  goalBonus: number;
+  fanApproval: number;
   ratings: number[];
   tactic: TacticId;
   custom: PlayerSpec;
@@ -234,9 +244,28 @@ function toCareerPlayer(p: PlayerSpec, startFatigue = 8): CareerPlayer {
   };
 }
 
+function resolveCareerPool(leagueId: string, allTeams: TeamSpec[]): TeamSpec[] {
+  const base = allTeams.filter((t) => t.leagueId === leagueId);
+  let pool = base.length >= 2 ? [...base] : [...base, ...allTeams.filter((t) => t.leagueId === 'brasileirao')];
+  if (pool.length < 4) {
+    for (const extra of allTeams.filter((t) => t.leagueId === 'brasileirao' && !pool.some((p) => p.id === t.id))) {
+      pool.push(extra);
+      if (pool.length >= 6) break;
+    }
+  }
+  if (pool.length % 2 === 1) {
+    const pad = allTeams.find((t) => t.leagueId !== 'selecoes' && !pool.some((p) => p.id === t.id));
+    if (pad) pool.push(pad);
+    else pool = pool.slice(0, pool.length - 1);
+  }
+  return pool;
+}
+
 function buildLeagueSchedule(teams: TeamSpec[]): FixtureEntry[][] {
-  const ids = teams.map((t) => t.id);
+  const safeTeams = teams.length % 2 === 1 ? teams.slice(0, teams.length - 1) : teams;
+  const ids = safeTeams.map((t) => t.id);
   const n = ids.length;
+  if (n < 2) return [];
   const arr = [...ids];
   const rounds: FixtureEntry[][] = [];
   for (let r = 0; r < n - 1; r++) {
@@ -260,11 +289,11 @@ function initTable(teams: TeamSpec[]) {
 function sanitizeManagerSave(raw: unknown): ManagerSave | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Partial<ManagerSave>;
-  const club = TEAMS.find((t) => t.id === r.teamId);
+  const allTeams = getAllTeams();
+  const club = findAnyTeamById(r.teamId || '') || allTeams.find((t) => t.id === r.teamId);
   if (!club) return null;
   const leagueId = r.leagueId || club.leagueId || 'brasileirao';
-  const leagueClubs = TEAMS.filter((t) => t.leagueId === leagueId);
-  const pool = leagueClubs.length >= 2 ? leagueClubs : TEAMS.filter((t) => t.leagueId === club.leagueId);
+  const pool = resolveCareerPool(leagueId, allTeams);
   const validSquad =
     Array.isArray(r.squad) && r.squad.length >= 5
       ? r.squad.slice(0, 5).map((p, idx) => ({
@@ -276,7 +305,7 @@ function sanitizeManagerSave(raw: unknown): ManagerSave | null {
           value: Number.isFinite(p?.value) ? p.value : calcPlayerPrice(p?.ovr || club.ovr),
           goals: Number.isFinite(p?.goals) ? p.goals : 0
         }))
-      : club.players.map((p) => toCareerPlayer(p, 8));
+      : club.players.slice(0, 5).map((p) => toCareerPlayer(p, 8));
   const validBench =
     Array.isArray(r.bench) && r.bench.length > 0
       ? r.bench.map((b) => toCareerPlayer(b, Number.isFinite(b?.fatigue) ? b.fatigue : 4))
@@ -288,6 +317,7 @@ function sanitizeManagerSave(raw: unknown): ManagerSave | null {
     r.formation && ['4-3-3', '4-4-2', '4-2-3-1', '3-5-2'].includes(r.formation) ? r.formation : '4-3-3';
   const difficulty: DifficultyId =
     r.difficulty && r.difficulty in DIFFICULTIES ? r.difficulty : 'amador';
+  const defaultObjRank = Math.max(1, Math.min(pool.length, club.ovr >= 78 ? 3 : club.ovr >= 68 ? 6 : 8));
 
   return {
     leagueId,
@@ -297,6 +327,30 @@ function sanitizeManagerSave(raw: unknown): ManagerSave | null {
     season: Math.max(1, Number(r.season || 1)),
     budget: Number.isFinite(r.budget) ? Number(r.budget) : calcClubInitialBudget(club),
     morale: Number.isFinite(r.morale) ? Number(r.morale) : 84,
+    boardConfidence: Number.isFinite(r.boardConfidence) ? Number(r.boardConfidence) : 78,
+    fanApproval: Number.isFinite(r.fanApproval) ? Number(r.fanApproval) : 80,
+    objectiveRank: Number.isFinite(r.objectiveRank) ? Number(r.objectiveRank) : defaultObjRank,
+    facilities: r.facilities && typeof r.facilities === 'object'
+      ? {
+          training: Math.max(1, Math.min(5, Number(r.facilities.training || 1))),
+          stadium: Math.max(1, Math.min(5, Number(r.facilities.stadium || 1))),
+          youth: Math.max(1, Math.min(5, Number(r.facilities.youth || 1)))
+        }
+      : { training: 1, stadium: 1, youth: 1 },
+    contract: r.contract && typeof r.contract === 'object'
+      ? {
+          wage: Number.isFinite(r.contract.wage) ? Number(r.contract.wage) : Math.max(15, Math.round(club.ovr * 0.65)),
+          seasonsLeft: Math.max(1, Number(r.contract.seasonsLeft || 2)),
+          clause: Number.isFinite(r.contract.clause) ? Number(r.contract.clause) : Math.max(12, Math.round(calcClubInitialBudget(club) * 0.15)),
+          ultimatum: Boolean(r.contract.ultimatum)
+        }
+      : {
+          wage: Math.max(15, Math.round(club.ovr * 0.65)),
+          seasonsLeft: 2,
+          clause: Math.max(12, Math.round(calcClubInitialBudget(club) * 0.15)),
+          ultimatum: false
+        },
+    sacked: Boolean(r.sacked),
     tactic: r.tactic || 'equilibrado',
     formation,
     squad: validSquad,
@@ -310,11 +364,11 @@ function sanitizeManagerSave(raw: unknown): ManagerSave | null {
 function sanitizePlayerSave(raw: unknown): PlayerSave | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Partial<PlayerSave>;
-  const club = TEAMS.find((t) => t.id === r.clubId);
+  const allTeams = getAllTeams();
+  const club = findAnyTeamById(r.clubId || '') || allTeams.find((t) => t.id === r.clubId);
   if (!club || !r.custom || typeof r.custom !== 'object') return null;
   const leagueId = r.leagueId || club.leagueId || 'br_d';
-  const leagueClubs = TEAMS.filter((t) => t.leagueId === leagueId);
-  const pool = leagueClubs.length >= 2 ? leagueClubs : TEAMS.filter((t) => t.leagueId === club.leagueId);
+  const pool = resolveCareerPool(leagueId, allTeams);
   const schedule =
     Array.isArray(r.schedule) && r.schedule.length > 0 ? r.schedule : buildLeagueSchedule(pool);
   const points = r.points && typeof r.points === 'object' ? r.points : initTable(pool);
@@ -331,6 +385,9 @@ function sanitizePlayerSave(raw: unknown): PlayerSave | null {
     goals: Number.isFinite(r.goals) ? Number(r.goals) : 0,
     assists: Number.isFinite(r.assists) ? Number(r.assists) : 0,
     salary: Number.isFinite(r.salary) ? Number(r.salary) : calcPlayerSalary(club.ovr),
+    contractSeasons: Number.isFinite(r.contractSeasons) ? Number(r.contractSeasons) : 2,
+    goalBonus: Number.isFinite(r.goalBonus) ? Number(r.goalBonus) : Math.max(3, Math.round(calcPlayerSalary(club.ovr) * 0.12)),
+    fanApproval: Number.isFinite(r.fanApproval) ? Number(r.fanApproval) : 76,
     ratings: Array.isArray(r.ratings) ? r.ratings : [],
     tactic: r.tactic || 'equilibrado',
     custom: {
@@ -359,8 +416,9 @@ export const CareerView: React.FC<Props> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const clubLeagues = useMemo(() => LEAGUES.filter((l) => !l.isNational), []);
-  const transferClubs = useMemo(() => TEAMS.filter((t) => t.leagueId !== 'selecoes'), []);
+  const allTeams = useMemo(() => getAllTeams(), []);
+  const clubLeagues = useMemo(() => getAllLeagues().filter((l) => !l.isNational), []);
+  const transferClubs = useMemo(() => allTeams.filter((t) => t.leagueId !== 'selecoes'), [allTeams]);
 
   const [careerKind, setCareerKind] = useState<'select' | 'manager' | 'player' | 'peneira' | 'peneira_result'>('select');
   const [managerSave, setManagerSave] = useState<ManagerSave | null>(() => {
@@ -387,8 +445,8 @@ export const CareerView: React.FC<Props> = ({
   useEffect(() => {
     setSetupDiff(defaultDifficulty);
   }, [defaultDifficulty]);
-  const setupLeagueClubs = useMemo(() => TEAMS.filter((t) => t.leagueId === setupLeagueId), [setupLeagueId]);
-  const [hubTab, setHubTab] = useState<'hub' | 'squad' | 'market' | 'table'>('hub');
+  const setupLeagueClubs = useMemo(() => resolveCareerPool(setupLeagueId, allTeams), [setupLeagueId, allTeams]);
+  const [hubTab, setHubTab] = useState<'hub' | 'squad' | 'market' | 'board' | 'table'>('hub');
   const [statusNote, setStatusNote] = useState<string>('');
   const [swapStarterIdx, setSwapStarterIdx] = useState<number | null>(null);
   const [crestPickerOpen, setCrestPickerOpen] = useState(false);
@@ -455,7 +513,7 @@ export const CareerView: React.FC<Props> = ({
     const q = marketQuery.trim().toLowerCase();
     return [
       ...MARKET_STARS,
-      ...TEAMS.filter((t) => t.id !== activeMgrClubId && t.leagueId !== 'selecoes').flatMap((t) =>
+      ...allTeams.filter((t) => t.id !== activeMgrClubId && t.leagueId !== 'selecoes').flatMap((t) =>
         t.players
           .filter((p) => p.role !== 'GOL')
           .map((p) => ({
@@ -481,24 +539,38 @@ export const CareerView: React.FC<Props> = ({
         return matchesRole && matchesQ;
       })
       .sort((a, b) => Math.abs(a.price - activeMgrBudget * 0.65) - Math.abs(b.price - activeMgrBudget * 0.65));
-  }, [careerKind, hubTab, activeMgrClubId, activeMgrBudget, activeMgrOwnedNames, marketRoleFilter, marketQuery, managerSave]);
+  }, [careerKind, hubTab, activeMgrClubId, activeMgrBudget, activeMgrOwnedNames, marketRoleFilter, marketQuery, managerSave, allTeams]);
 
   const startManagerCareer = () => {
     const club = setupLeagueClubs.find((t) => t.id === setupClubId) || setupLeagueClubs[0];
+    const pool = resolveCareerPool(setupLeagueId, allTeams);
+    const initBudget = calcClubInitialBudget(club);
+    const objRank = Math.max(1, Math.min(pool.length, club.ovr >= 78 ? 3 : club.ovr >= 68 ? 6 : 8));
     const save: ManagerSave = {
       leagueId: setupLeagueId,
       teamId: club.id,
       difficulty: setupDiff,
       round: 0,
       season: 1,
-      budget: calcClubInitialBudget(club),
+      budget: initBudget,
       morale: 84,
+      boardConfidence: 78,
+      fanApproval: 80,
+      objectiveRank: objRank,
+      facilities: { training: 1, stadium: 1, youth: 1 },
+      contract: {
+        wage: Math.max(15, Math.round(club.ovr * 0.65)),
+        seasonsLeft: 2,
+        clause: Math.max(12, Math.round(initBudget * 0.15)),
+        ultimatum: false
+      },
+      sacked: false,
       tactic: 'equilibrado',
       formation: '4-3-3',
-      squad: club.players.map((p) => toCareerPlayer(p, 8)),
+      squad: club.players.slice(0, 5).map((p) => toCareerPlayer(p, 8)),
       bench: getTeamBench(club).map((p) => toCareerPlayer(p, 4)),
-      points: initTable(setupLeagueClubs),
-      schedule: buildLeagueSchedule(setupLeagueClubs),
+      points: initTable(pool),
+      schedule: buildLeagueSchedule(pool),
       scorers: {}
     };
     try {
@@ -551,6 +623,7 @@ export const CareerView: React.FC<Props> = ({
       players: userTeamBase.players.map((pl, i) => (i === slotIdx ? custom : pl))
     };
 
+    const gs = getGameSettings();
     AudioFX.playWhistle('kickoff');
     onStartMatch(
       {
@@ -562,6 +635,8 @@ export const CareerView: React.FC<Props> = ({
         difficulty: setupDiff,
         matchDurationSec: 90,
         weather: 'sunny',
+        squadSize: 5,
+        cameraZoom: gs.cameraZoom,
         lockedPlayerSlot: slotIdx,
         customPlayer: custom
       },
@@ -579,8 +654,8 @@ export const CareerView: React.FC<Props> = ({
           res.userPasses >= 4 ||
           won;
 
-        const serieC = TEAMS.filter((t) => t.leagueId === 'br_c').sort(() => Math.random() - 0.5);
-        const serieD = TEAMS.filter((t) => t.leagueId === 'br_d').sort(() => Math.random() - 0.5);
+        const serieC = allTeams.filter((t) => t.leagueId === 'br_c').sort(() => Math.random() - 0.5);
+        const serieD = allTeams.filter((t) => t.leagueId === 'br_d').sort(() => Math.random() - 0.5);
 
         const makeOffer = (club: TeamSpec, divisionLabel: 'Série C' | 'Série D'): PeneiraOffer => ({
           club,
@@ -630,7 +705,7 @@ export const CareerView: React.FC<Props> = ({
 
   const finalizeSignedClub = (club: TeamSpec, custom: PlayerSpec, salary: number) => {
     const clubLeagueId = club.leagueId || 'br_d';
-    const leagueClubs = TEAMS.filter((t) => t.leagueId === clubLeagueId);
+    const leagueClubs = resolveCareerPool(clubLeagueId, allTeams);
     const save: PlayerSave = {
       leagueId: clubLeagueId,
       clubId: club.id,
@@ -641,6 +716,9 @@ export const CareerView: React.FC<Props> = ({
       goals: 0,
       assists: 0,
       salary,
+      contractSeasons: 2,
+      goalBonus: Math.max(3, Math.round(salary * 0.12)),
+      fanApproval: 76,
       ratings: [],
       tactic: 'equilibrado',
       custom,
@@ -1294,9 +1372,9 @@ export const CareerView: React.FC<Props> = ({
 
   // ==================== MANAGER CAREER HUB ====================
   if (careerKind === 'manager' && managerSave) {
-    const club = transferClubs.find((t) => t.id === managerSave.teamId) || transferClubs[0];
+    const club = transferClubs.find((t) => t.id === managerSave.teamId) || allTeams.find((t) => t.id === managerSave.teamId) || transferClubs[0];
     const mgrLeagueId = managerSave.leagueId || club.leagueId || 'brasileirao';
-    const mgrLeagueClubs = TEAMS.filter((t) => t.leagueId === mgrLeagueId);
+    const mgrLeagueClubs = resolveCareerPool(mgrLeagueId, allTeams);
     const mgrLeagueMeta = clubLeagues.find((l) => l.id === mgrLeagueId);
     const customClub: TeamSpec = {
       ...club,
@@ -1312,7 +1390,7 @@ export const CareerView: React.FC<Props> = ({
     const nextFx = roundSchedule.find((f) => f.homeId === club.id || f.awayId === club.id) || null;
     const nextOppId = nextFx ? (nextFx.homeId === club.id ? nextFx.awayId : nextFx.homeId) : null;
     const nextOpp = nextOppId
-      ? mgrLeagueClubs.find((t) => t.id === nextOppId) || TEAMS.find((t) => t.id === nextOppId) || null
+      ? mgrLeagueClubs.find((t) => t.id === nextOppId) || allTeams.find((t) => t.id === nextOppId) || null
       : null;
 
     const sortedTable = Object.entries(managerSave.points)
@@ -1328,11 +1406,14 @@ export const CareerView: React.FC<Props> = ({
 
     const econ = calcClubEconomy(club);
     const marketPool = memoizedMarketPool;
+    const stadiumBonus = Math.round((managerSave.facilities.stadium - 1) * Math.max(1, econ.winPrize * 0.16));
+    const ctDiscount = (managerSave.facilities.training - 1) * 2;
 
     const playManagerMatch = () => {
-      if (!nextFx || !nextOpp) return;
+      if (!nextFx || !nextOpp || managerSave.sacked) return;
       const isHome = nextFx.homeId === club.id;
       const playedRound = managerSave.round;
+      const gs = getGameSettings();
       onStartMatch(
         {
           mode: 'career_manager',
@@ -1342,12 +1423,16 @@ export const CareerView: React.FC<Props> = ({
           awayUseAway: isKitClash(customClub, nextOpp),
           difficulty: managerSave.difficulty,
           tactic: managerSave.tactic,
-          formation: managerSave.formation
+          formation: managerSave.formation,
+          squadSize: gs.squadSize,
+          cameraZoom: gs.cameraZoom
         },
         (res) => {
           const won = res.homeScore > res.awayScore;
           const draw = res.homeScore === res.awayScore;
-          const prize = won ? econ.winPrize : draw ? econ.drawPrize : econ.lossPrize;
+          const basePrize = won ? econ.winPrize : draw ? econ.drawPrize : econ.lossPrize;
+          const gateIncome = isHome ? stadiumBonus : 0;
+          const prize = basePrize + gateIncome;
           const prev = managerSave;
           const totalWages = Math.round(
             [...prev.squad, ...prev.bench].reduce((s, p) => s + p.salary, 0) * 0.04
@@ -1366,11 +1451,24 @@ export const CareerView: React.FC<Props> = ({
             prev.squad
           );
 
+          const nextSorted = Object.entries(nextPts)
+            .map(([id, st]) => ({ id, ...st }))
+            .sort((a, b) => b.p - a.p || b.gp - b.gc - (a.gp - a.gc) || b.gp - a.gp);
+          const nextRank = Math.max(1, nextSorted.findIndex((r) => r.id === club.id) + 1);
+
+          let boardDelta = won ? (nextRank <= prev.objectiveRank ? 6 : 4) : draw ? (nextRank <= prev.objectiveRank ? 1 : -2) : (nextRank > prev.objectiveRank + 2 ? -10 : -7);
+          if (prev.contract.ultimatum && !won) boardDelta -= 4;
+          const fanDelta = won ? 6 : draw ? 0 : -6;
+          const nextBoardConf = Math.max(5, Math.min(100, prev.boardConfidence + boardDelta));
+          const nextFanApp = Math.max(10, Math.min(100, prev.fanApproval + fanDelta));
+          const nextUltimatum = nextBoardConf < 32;
+          const gotSacked = nextBoardConf <= 12;
+
           let newInjuryMsg = '';
           const nextSquad = prev.squad.map((p) => {
-            const newFatigue = Math.min(100, p.fatigue + 16 + Math.floor(Math.random() * 8));
+            const newFatigue = Math.min(100, Math.max(0, p.fatigue + Math.max(6, 16 - ctDiscount) + Math.floor(Math.random() * 7)));
             let inj = Math.max(0, p.injuredRounds - 1);
-            if (inj === 0 && newFatigue > 78 && Math.random() < 0.28) {
+            if (inj === 0 && newFatigue > 78 && Math.random() < 0.25) {
               inj = 1;
               if (!newInjuryMsg) newInjuryMsg = `${p.name} sentiu fadiga muscular (1 rodada).`;
             }
@@ -1378,7 +1476,7 @@ export const CareerView: React.FC<Props> = ({
           });
           const nextBench = prev.bench.map((b) => ({
             ...b,
-            fatigue: Math.max(0, b.fatigue - 18),
+            fatigue: Math.max(0, b.fatigue - (18 + prev.facilities.training * 2)),
             injuredRounds: Math.max(0, b.injuredRounds - 1)
           }));
 
@@ -1387,6 +1485,13 @@ export const CareerView: React.FC<Props> = ({
             round: Math.max(prev.round, playedRound + 1),
             budget: Math.max(econ.minBudget, prev.budget + prize - totalWages),
             morale: Math.max(40, Math.min(100, prev.morale + (won ? 7 : draw ? 1 : -5))),
+            boardConfidence: nextBoardConf,
+            fanApproval: nextFanApp,
+            contract: {
+              ...prev.contract,
+              ultimatum: nextUltimatum
+            },
+            sacked: gotSacked,
             squad: nextSquad,
             bench: nextBench,
             points: nextPts,
@@ -1412,10 +1517,16 @@ export const CareerView: React.FC<Props> = ({
             homePossPct: res.homePossPct,
             won,
             draw,
-            subtitle: `${won ? '+3 pontos na tabela!' : draw ? '+1 ponto na tabela.' : 'Sem pontos nesta rodada.'} · Premiação +R$ ${prize}M`
+            subtitle: `${won ? '+3 pontos na tabela!' : draw ? '+1 ponto na tabela.' : 'Sem pontos nesta rodada.'} · Receita +R$ ${prize}M${gateIncome > 0 ? ` (Estádio +R$${gateIncome}M)` : ''}`
           });
           setHubTab('hub');
-          if (newInjuryMsg) setStatusNote(newInjuryMsg);
+          if (gotSacked) {
+            setStatusNote('DEMISSÃO! A diretoria perdeu a paciência com a campanha e encerrou seu contrato.');
+          } else if (nextUltimatum) {
+            setStatusNote('ULTIMATO DA DIRETORIA: Confiança crítica! Vença os próximos jogos ou será demitido.');
+          } else if (newInjuryMsg) {
+            setStatusNote(newInjuryMsg);
+          }
         }
       );
     };
@@ -1566,6 +1677,124 @@ export const CareerView: React.FC<Props> = ({
       setNegotiating(null);
     };
 
+    const facilityUpgradeCost = (key: 'stadium' | 'training' | 'youth') => {
+      const lv = managerSave.facilities[key];
+      return Math.max(3, Math.round(econ.trainCost * (1.8 + lv * 0.95)));
+    };
+
+    const upgradeFacility = (key: 'stadium' | 'training' | 'youth', label: string) => {
+      const lv = managerSave.facilities[key];
+      if (lv >= 5) return;
+      const cost = facilityUpgradeCost(key);
+      if (managerSave.budget < cost) {
+        setStatusNote(`Orçamento insuficiente para melhorar ${label} (precisa de R$ ${cost}M).`);
+        return;
+      }
+      setManagerSave({
+        ...managerSave,
+        budget: managerSave.budget - cost,
+        boardConfidence: Math.min(100, managerSave.boardConfidence + 3),
+        facilities: { ...managerSave.facilities, [key]: lv + 1 }
+      });
+      setStatusNote(`${label} evoluído para o Nível ${lv + 1}!`);
+    };
+
+    const promoteYouthProspect = () => {
+      const cost = Math.max(1, Math.round(econ.trainCost * 0.7));
+      if (managerSave.budget < cost) {
+        setStatusNote(`Orçamento insuficiente para captar na base (R$ ${cost}M).`);
+        return;
+      }
+      const youthOvr = Math.min(89, Math.max(58, club.ovr - 5 + managerSave.facilities.youth * 2 + Math.floor(Math.random() * 3)));
+      const roles: PlayerRole[] = ['ATA', 'MEI', 'ZAG'];
+      const chosenRole = roles[Math.floor(Math.random() * roles.length)];
+      const youthFirstNames = ['Cauã', 'Enzo', 'Breno', 'Vitor', 'Luan', 'Murilo', 'Rayan', 'Kauan'];
+      const youthLastNames = ['Silva', 'Gomes', 'Santos', 'Teixeira', 'Rocha', 'Dias', 'Mendes'];
+      const name = `${youthFirstNames[Math.floor(Math.random() * youthFirstNames.length)]} ${youthLastNames[Math.floor(Math.random() * youthLastNames.length)]}`;
+      const usedNums = new Set([...managerSave.squad, ...managerSave.bench].map((p) => p.num));
+      let num = 14 + Math.floor(Math.random() * 75);
+      while (usedNums.has(num)) num = (num % 98) + 1;
+      const prospect: CareerPlayer = toCareerPlayer(
+        {
+          num,
+          name,
+          role: chosenRole,
+          skin: (['fair', 'olive', 'tan', 'brown', 'dark'] as SkinToneId[])[Math.floor(Math.random() * 5)],
+          hair: (['short_fade', 'curly_afro', 'platinum_fade', 'dreads', 'mohawk'] as HairStyleId[])[Math.floor(Math.random() * 5)],
+          hairColor: '#181412',
+          boots: '#38bdf8',
+          ovr: youthOvr
+        },
+        0
+      );
+      setManagerSave({
+        ...managerSave,
+        budget: managerSave.budget - cost,
+        fanApproval: Math.min(100, managerSave.fanApproval + 2),
+        bench: [prospect, ...managerSave.bench].slice(0, 8)
+      });
+      setStatusNote(`Base promoveu #${prospect.num} ${prospect.name} (${prospect.role} · OVR ${prospect.ovr}) para o banco!`);
+    };
+
+    const renewManagerContract = () => {
+      if (managerSave.boardConfidence < 55) {
+        setStatusNote('A diretoria exige pelo menos 55% de confiança para renovar seu contrato.');
+        return;
+      }
+      const nextWage = Math.round(managerSave.contract.wage * 1.15);
+      setManagerSave({
+        ...managerSave,
+        contract: {
+          ...managerSave.contract,
+          wage: nextWage,
+          seasonsLeft: Math.min(5, managerSave.contract.seasonsLeft + 1),
+          ultimatum: false
+        }
+      });
+      setStatusNote(`Contrato renovado! Novo salário: R$ ${nextWage}k/sem.`);
+    };
+
+    const rescueOffers = transferClubs
+      .filter((t) => t.id !== club.id && t.ovr <= club.ovr + 4 && t.ovr >= club.ovr - 12)
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 3);
+
+    const acceptRescueOffer = (newClub: TeamSpec) => {
+      const nextLeague = newClub.leagueId || 'br_b';
+      const pool = resolveCareerPool(nextLeague, allTeams);
+      const initBudget = calcClubInitialBudget(newClub);
+      const objRank = Math.max(1, Math.min(pool.length, newClub.ovr >= 78 ? 3 : newClub.ovr >= 68 ? 6 : 8));
+      const rescued: ManagerSave = {
+        ...managerSave,
+        leagueId: nextLeague,
+        teamId: newClub.id,
+        round: 0,
+        season: managerSave.season + 1,
+        budget: initBudget,
+        morale: 76,
+        boardConfidence: 74,
+        fanApproval: 75,
+        objectiveRank: objRank,
+        facilities: { training: 1, stadium: 1, youth: 1 },
+        contract: {
+          wage: Math.max(15, Math.round(newClub.ovr * 0.6)),
+          seasonsLeft: 2,
+          clause: Math.max(10, Math.round(initBudget * 0.14)),
+          ultimatum: false
+        },
+        sacked: false,
+        squad: newClub.players.slice(0, 5).map((p) => toCareerPlayer(p, 8)),
+        bench: getTeamBench(newClub).map((p) => toCareerPlayer(p, 4)),
+        points: initTable(pool),
+        schedule: buildLeagueSchedule(pool),
+        scorers: {}
+      };
+      setManagerSave(rescued);
+      setLastMatchBanner(null);
+      setHubTab('hub');
+      setStatusNote(`Recomeço! Você assumiu o comando do ${newClub.name}.`);
+    };
+
     const topScorersList = Object.values(managerSave.scorers || {})
       .sort((a, b) => b.goals - a.goals)
       .slice(0, 8);
@@ -1581,7 +1810,12 @@ export const CareerView: React.FC<Props> = ({
                   Carreira Treinador · {club.name} <span className="text-amber-400">T{managerSave.season}</span>
                 </h2>
                 <p className="text-xs text-slate-400 tabular-nums">
-                  Caixa: <strong className="text-emerald-400">R$ {managerSave.budget}M</strong> · Moral: {managerSave.morale}% · Fadiga Média: {avgFatigue}%{injuredCount > 0 ? ` · Lesionados: ${injuredCount}` : ''} · Posição: #{rank}
+                  Caixa: <strong className="text-emerald-400">R$ {managerSave.budget}M</strong> · Diretoria:{' '}
+                  <strong className={managerSave.boardConfidence < 35 ? 'text-rose-400' : 'text-amber-300'}>
+                    {managerSave.boardConfidence}%
+                  </strong>{' '}
+                  · Torcida: {managerSave.fanApproval}% · Posição: #{rank} (Meta Top {managerSave.objectiveRank}) · Fadiga: {avgFatigue}%
+                  {injuredCount > 0 ? ` · Lesões: ${injuredCount}` : ''}
                 </p>
               </div>
             </div>
@@ -1592,6 +1826,7 @@ export const CareerView: React.FC<Props> = ({
                   ['hub', 'Central'],
                   ['squad', 'Elenco & Treino'],
                   ['market', 'Mercado & Salários'],
+                  ['board', managerSave.contract.ultimatum ? 'Diretoria (!)' : 'Diretoria & Estrutura'],
                   ['table', 'Tabela & Artilharia']
                 ] as const
               ).map(([tId, tLbl]) => (
@@ -1600,7 +1835,11 @@ export const CareerView: React.FC<Props> = ({
                   type="button"
                   onClick={() => setHubTab(tId)}
                   className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
-                    hubTab === tId ? 'bg-amber-400 text-slate-950' : 'bg-slate-900 text-slate-200 hover:bg-slate-800'
+                    hubTab === tId
+                      ? 'bg-amber-400 text-slate-950'
+                      : tId === 'board' && managerSave.contract.ultimatum
+                      ? 'bg-rose-900/80 text-rose-200 border border-rose-400/60'
+                      : 'bg-slate-900 text-slate-200 hover:bg-slate-800'
                   }`}
                 >
                   {tLbl}
@@ -1624,6 +1863,69 @@ export const CareerView: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+        {managerSave.contract.ultimatum && !managerSave.sacked && (
+          <div className="bg-rose-950/85 border border-rose-500/70 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-100">
+            <span>
+              <strong>ULTIMATO DA DIRETORIA:</strong> Confiança em {managerSave.boardConfidence}%. Vença os próximos jogos ou o clube rescindirá seu contrato!
+            </span>
+            <button
+              type="button"
+              onClick={() => setHubTab('board')}
+              className="px-3 py-1 rounded-lg bg-rose-500 text-white font-extrabold cursor-pointer"
+            >
+              Ver Pressão
+            </button>
+          </div>
+        )}
+
+        {managerSave.sacked && (
+          <div className="bg-gradient-to-b from-rose-950/90 to-slate-950 border-2 border-rose-500 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="text-center space-y-1.5">
+              <div className="text-xs font-black uppercase tracking-widest text-rose-400">Fim da Linha no {club.name}</div>
+              <h3 className="font-display text-2xl font-black text-white uppercase">Você Foi Demitido!</h3>
+              <p className="text-xs text-slate-300 max-w-xl mx-auto">
+                A confiança da diretoria caiu para {managerSave.boardConfidence}%. Escolha um novo clube interessado no seu trabalho para continuar sua carreira de técnico ou recomece do zero.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {rescueOffers.map((offer) => (
+                <button
+                  key={offer.id}
+                  type="button"
+                  onClick={() => acceptRescueOffer(offer)}
+                  className="bg-slate-900/90 hover:bg-slate-800 border border-white/15 hover:border-amber-400 rounded-xl p-4 flex items-center justify-between gap-3 text-left cursor-pointer transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ClubCrest team={offer} className="w-10 h-10 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-white truncate">{offer.name}</div>
+                      <div className="text-[11px] font-mono text-amber-300">OVR {offer.ovr}</div>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[11px] font-black shrink-0">Assumir</span>
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.removeItem(STORAGE_MANAGER_KEY);
+                  } catch {
+                    /* ignore */
+                  }
+                  setManagerSave(null);
+                  setCareerKind('select');
+                }}
+                className="min-h-[38px] px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                Encerrar Carreira e Voltar ao Início
+              </button>
+            </div>
+          </div>
+        )}
 
         {statusNote && (
           <div className="bg-emerald-950/70 border border-emerald-500/40 rounded-xl px-3.5 py-2 text-xs font-semibold text-emerald-200 flex items-center justify-between gap-2">
@@ -1681,29 +1983,36 @@ export const CareerView: React.FC<Props> = ({
               <div className="bg-slate-900 border border-amber-400/50 rounded-xl p-6 text-center space-y-3">
                 <ChampionshipTrophy gold={rank === 1} label={rank === 1 ? `Campeão! ${club.name}` : `Temporada ${managerSave.season} Concluída · ${rank}º Lugar`} />
                 <p className="text-xs text-slate-300">
-                  {rank <= 3
-                    ? `Diretoria satisfeita! Bônus de R$ ${econ.seasonTopBonus}M creditado para a próxima temporada.`
-                    : 'A diretoria espera brigar pelo Top 3 na próxima temporada.'}
+                  {rank <= managerSave.objectiveRank
+                    ? `Objetivo cumprido (#${rank} ≤ Top ${managerSave.objectiveRank})! Diretoria satisfeita e bônus de R$ ${econ.seasonTopBonus}M creditado.`
+                    : `Objetivo era Top ${managerSave.objectiveRank} (terminou em #${rank}). Diretoria cobra reação na próxima temporada.`}
                 </p>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    const metObj = rank <= managerSave.objectiveRank;
                     setManagerSave({
                       ...managerSave,
                       round: 0,
                       season: managerSave.season + 1,
-                      budget: managerSave.budget + (rank <= 3 ? econ.seasonTopBonus : econ.seasonBaseBonus),
+                      budget: managerSave.budget + (metObj ? econ.seasonTopBonus : econ.seasonBaseBonus),
+                      boardConfidence: metObj ? Math.min(100, managerSave.boardConfidence + 16) : Math.max(25, managerSave.boardConfidence - 10),
+                      contract: {
+                        ...managerSave.contract,
+                        seasonsLeft: Math.max(1, managerSave.contract.seasonsLeft - 1 || 2),
+                        ultimatum: false
+                      },
                       points: initTable(mgrLeagueClubs),
                       schedule: buildLeagueSchedule(mgrLeagueClubs),
                       scorers: {}
-                    })
-                  }
+                    });
+                  }}
                   className="min-h-[42px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white cursor-pointer"
                 >
                   Iniciar Temporada {managerSave.season + 1}
                 </button>
               </div>
-            ) : nextOpp ? (
+            ) : nextOpp && !managerSave.sacked ? (
               <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/50 border border-white/15 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
@@ -2045,6 +2354,147 @@ export const CareerView: React.FC<Props> = ({
           </div>
         )}
 
+        {hubTab === 'board' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 bg-slate-900/75 border border-white/10 rounded-xl p-4 space-y-4">
+              <div className="text-xs font-extrabold uppercase text-amber-400">Diretoria, Pressão &amp; Contrato</div>
+
+              <div className="space-y-2.5 text-xs">
+                <div>
+                  <div className="flex justify-between font-bold mb-1">
+                    <span className="text-slate-300">Confiança da Diretoria</span>
+                    <span className={managerSave.boardConfidence < 35 ? 'text-rose-400' : 'text-emerald-400'}>
+                      {managerSave.boardConfidence}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        managerSave.boardConfidence < 35
+                          ? 'bg-rose-500'
+                          : managerSave.boardConfidence < 60
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${managerSave.boardConfidence}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between font-bold mb-1">
+                    <span className="text-slate-300">Aprovação da Torcida</span>
+                    <span className="text-cyan-300">{managerSave.fanApproval}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div className="h-full bg-cyan-400 transition-all" style={{ width: `${managerSave.fanApproval}%` }} />
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/80 border border-white/10 rounded-xl p-3 flex items-center justify-between tabular-nums">
+                  <span className="text-slate-400">Objetivo da Temporada</span>
+                  <span className="font-mono font-bold text-white">
+                    Top {managerSave.objectiveRank} <span className="text-slate-400">(Atual #{rank})</span>
+                  </span>
+                </div>
+
+                <div className="bg-slate-950/80 border border-white/10 rounded-xl p-3 space-y-1.5 tabular-nums">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Seu Salário</span>
+                    <span className="font-mono font-bold text-amber-300">R$ {managerSave.contract.wage}k/sem</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Contrato Restante</span>
+                    <span className="font-mono font-bold text-white">{managerSave.contract.seasonsLeft} temporada(s)</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Multa Rescisória</span>
+                    <span className="font-mono font-bold text-slate-200">R$ {managerSave.contract.clause}M</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={managerSave.boardConfidence < 55}
+                  onClick={renewManagerContract}
+                  className="w-full min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  Renovar Contrato (+15% Salário)
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 bg-slate-900/75 border border-white/10 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-extrabold uppercase text-emerald-300">Estrutura &amp; Investimentos do Clube</div>
+                <div className="text-xs font-mono font-bold text-emerald-400">Caixa R$ {managerSave.budget}M</div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {(
+                  [
+                    {
+                      key: 'stadium' as const,
+                      title: 'Estádio',
+                      desc: `Bônus em casa: +R$ ${stadiumBonus}M/jogo`,
+                      lv: managerSave.facilities.stadium
+                    },
+                    {
+                      key: 'training' as const,
+                      title: 'CT Profissional',
+                      desc: `Menos fadiga (-${ctDiscount}% por jogo)`,
+                      lv: managerSave.facilities.training
+                    },
+                    {
+                      key: 'youth' as const,
+                      title: 'Cat. de Base',
+                      desc: `Garotos até OVR ${Math.min(89, club.ovr - 3 + managerSave.facilities.youth * 2)}`,
+                      lv: managerSave.facilities.youth
+                    }
+                  ]
+                ).map((fac) => {
+                  const cost = facilityUpgradeCost(fac.key);
+                  return (
+                    <div key={fac.key} className="bg-slate-950/85 border border-white/10 rounded-xl p-3 flex flex-col justify-between gap-2.5">
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-black text-white">{fac.title}</span>
+                          <span className="font-mono text-xs font-bold text-amber-300">Nv.{fac.lv}/5</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-1">{fac.desc}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={fac.lv >= 5 || managerSave.budget < cost}
+                        onClick={() => upgradeFacility(fac.key, fac.title)}
+                        className="min-h-[34px] rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-xs font-black text-slate-950 cursor-pointer"
+                      >
+                        {fac.lv >= 5 ? 'Nível Máximo' : `Expandir (R$ ${cost}M)`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="bg-slate-950/85 border border-emerald-500/30 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-extrabold text-emerald-300">Revelar Talento da Base</div>
+                  <div className="text-[11px] text-slate-400">
+                    Contrate um jovem da base diretamente para o banco (melhora com o nível da Base).
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={promoteYouthProspect}
+                  className="min-h-[36px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-black text-slate-950 cursor-pointer"
+                >
+                  Promover Garoto (R$ {Math.max(1, Math.round(econ.trainCost * 0.7))}M)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {hubTab === 'table' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="lg:col-span-2 bg-slate-900/70 border border-white/10 rounded-xl p-4 overflow-x-auto max-h-[420px] overflow-y-auto">
@@ -2112,9 +2562,9 @@ export const CareerView: React.FC<Props> = ({
 
   // ==================== PLAYER CAREER HUB ====================
   if (careerKind === 'player' && playerSave) {
-    const club = transferClubs.find((t) => t.id === playerSave.clubId) || transferClubs[0];
+    const club = transferClubs.find((t) => t.id === playerSave.clubId) || allTeams.find((t) => t.id === playerSave.clubId) || transferClubs[0];
     const pLeagueId = playerSave.leagueId || club.leagueId || 'brasileirao';
-    const pLeagueClubs = TEAMS.filter((t) => t.leagueId === pLeagueId);
+    const pLeagueClubs = resolveCareerPool(pLeagueId, allTeams);
     const slotIdx = playerSave.custom.role === 'ZAG' ? 1 : playerSave.custom.role === 'MEI' ? 2 : 4;
     const seasonFinished = playerSave.round >= playerSave.schedule.length;
     const activeScheduleClub = pLeagueClubs.some((t) => t.id === club.id) ? club.id : pLeagueClubs[0]?.id || club.id;
@@ -2122,7 +2572,7 @@ export const CareerView: React.FC<Props> = ({
     const nextFx = roundSchedule.find((f) => f.homeId === activeScheduleClub || f.awayId === activeScheduleClub) || null;
     const nextOppId = nextFx ? (nextFx.homeId === activeScheduleClub ? nextFx.awayId : nextFx.homeId) : null;
     const nextOpp = nextOppId
-      ? pLeagueClubs.find((t) => t.id === nextOppId) || TEAMS.find((t) => t.id === nextOppId) || null
+      ? pLeagueClubs.find((t) => t.id === nextOppId) || allTeams.find((t) => t.id === nextOppId) || null
       : null;
 
     const avgRating = playerSave.ratings.length
@@ -2133,6 +2583,7 @@ export const CareerView: React.FC<Props> = ({
       if (!nextFx || !nextOpp) return;
       const isHome = nextFx.homeId === activeScheduleClub;
       const playedRound = playerSave.round;
+      const gs = getGameSettings();
       onStartMatch(
         {
           mode: 'career_player',
@@ -2141,13 +2592,16 @@ export const CareerView: React.FC<Props> = ({
           homeUseAway: false,
           awayUseAway: isKitClash(club, nextOpp),
           difficulty: playerSave.difficulty,
+          squadSize: gs.squadSize,
+          cameraZoom: gs.cameraZoom,
           lockedPlayerSlot: slotIdx,
           customPlayer: playerSave.custom
         },
         (res) => {
           const won = res.homeScore > res.awayScore;
           const draw = res.homeScore === res.awayScore;
-          const earnedXp = Math.round(res.playerRating * 16 + res.userGoals * 40 + res.userAssists * 24);
+          const goalCash = res.userGoals * playerSave.goalBonus;
+          const earnedXp = Math.round(res.playerRating * 16 + res.userGoals * 40 + res.userAssists * 24 + goalCash * 2);
           setPlayerSave((prev) => {
             if (!prev) return prev;
             const { nextPts, nextSchedule } = advanceRoundTable(
@@ -2160,12 +2614,14 @@ export const CareerView: React.FC<Props> = ({
               res.awayScore,
               isHome
             );
+            const fanShift = res.userGoals > 0 ? 5 : res.playerRating >= 7 ? 3 : won ? 2 : -3;
             const updated: PlayerSave = {
               ...prev,
               round: Math.max(prev.round, playedRound + 1),
               xp: prev.xp + earnedXp,
               goals: prev.goals + res.userGoals,
               assists: prev.assists + res.userAssists,
+              fanApproval: Math.max(10, Math.min(100, prev.fanApproval + fanShift)),
               ratings: [...prev.ratings, res.playerRating],
               points: nextPts,
               schedule: nextSchedule
@@ -2189,7 +2645,7 @@ export const CareerView: React.FC<Props> = ({
             homePossPct: res.homePossPct,
             won,
             draw,
-            subtitle: `Nota ${res.playerRating} · +${earnedXp} XP · Gols: ${res.userGoals} · Assistências: ${res.userAssists}`
+            subtitle: `Nota ${res.playerRating} · +${earnedXp} XP · Gols: ${res.userGoals} · Assistências: ${res.userAssists}${goalCash > 0 ? ` · Bicho +R$${goalCash}k` : ''}`
           });
         }
       );
@@ -2201,6 +2657,21 @@ export const CareerView: React.FC<Props> = ({
       c[attr] = Math.min(97, (c[attr] || 75) + 2);
       c.ovr = Math.round(((c.pace || 75) + (c.shooting || 75) + (c.passing || 75) + (c.dribbling || 75)) / 4);
       setPlayerSave({ ...playerSave, xp: playerSave.xp - 100, custom: c });
+    };
+
+    const renewPlayerContract = () => {
+      if (playerSave.fanApproval < 75) {
+        setStatusNote('Você precisa de pelo menos 75% de moral com a torcida para pedir aumento salarial.');
+        return;
+      }
+      const nextSal = Math.round(playerSave.salary * 1.18);
+      setPlayerSave({
+        ...playerSave,
+        salary: nextSal,
+        goalBonus: Math.max(playerSave.goalBonus + 2, Math.round(nextSal * 0.14)),
+        contractSeasons: Math.min(5, playerSave.contractSeasons + 1)
+      });
+      setStatusNote(`Contrato renovado no ${club.name}! Salário subiu para R$ ${nextSal}k/sem.`);
     };
 
     const transferOffers = transferClubs
@@ -2218,7 +2689,7 @@ export const CareerView: React.FC<Props> = ({
                   #{playerSave.custom.num} {playerSave.custom.name} · {club.name}
                 </h2>
                 <p className="text-xs text-slate-400 tabular-nums">
-                  OVR <strong className="text-amber-300">{playerSave.custom.ovr}</strong> · XP <strong className="text-emerald-400">{playerSave.xp}</strong> · Gols: {playerSave.goals} · Assist: {playerSave.assists} · Nota Média: {avgRating} · Salário: R${playerSave.salary}k/sem
+                  OVR <strong className="text-amber-300">{playerSave.custom.ovr}</strong> · XP <strong className="text-emerald-400">{playerSave.xp}</strong> · Gols: {playerSave.goals} · Assist: {playerSave.assists} · Nota: {avgRating} · Moral Torcida: {playerSave.fanApproval}%
                 </p>
               </div>
             </div>
@@ -2241,6 +2712,15 @@ export const CareerView: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+        {statusNote && (
+          <div className="bg-emerald-950/70 border border-emerald-500/40 rounded-xl px-3.5 py-2 text-xs font-semibold text-emerald-200 flex items-center justify-between gap-2">
+            <span>{statusNote}</span>
+            <button type="button" onClick={() => setStatusNote('')} className="text-[11px] font-bold text-emerald-300 cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
 
         {lastMatchBanner && (
           <div
@@ -2281,6 +2761,7 @@ export const CareerView: React.FC<Props> = ({
                   ...playerSave,
                   round: 0,
                   season: playerSave.season + 1,
+                  contractSeasons: Math.max(1, playerSave.contractSeasons - 1 || 2),
                   points: initTable(pLeagueClubs),
                   schedule: buildLeagueSchedule(pLeagueClubs)
                 })
@@ -2304,7 +2785,7 @@ export const CareerView: React.FC<Props> = ({
                 <span>{nextOpp.name}</span>
               </div>
               <div className="text-[11px] text-sky-300 mt-1">
-                Câmera focada no seu craque + indicador tático de posicionamento em campo
+                Câmera focada no seu craque + bicho de R$ {playerSave.goalBonus}k por gol
               </div>
             </div>
             <button
@@ -2317,7 +2798,7 @@ export const CareerView: React.FC<Props> = ({
           </div>
         ) : null}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="bg-slate-900/70 border border-white/10 rounded-xl p-4 space-y-2.5">
             <div className="text-xs font-extrabold uppercase text-slate-300">Evolução com XP (100 XP por treino)</div>
             {(
@@ -2350,6 +2831,41 @@ export const CareerView: React.FC<Props> = ({
                 </div>
               );
             })}
+          </div>
+
+          <div className="bg-slate-900/70 border border-white/10 rounded-xl p-4 space-y-3">
+            <div className="text-xs font-extrabold uppercase text-sky-300">Contrato &amp; Torcida</div>
+            <div className="space-y-1.5 text-xs tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Salário Semanal</span>
+                <span className="font-mono font-bold text-emerald-400">R$ {playerSave.salary}k/sem</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Bicho por Gol</span>
+                <span className="font-mono font-bold text-amber-300">R$ {playerSave.goalBonus}k</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Contrato</span>
+                <span className="font-mono font-bold text-white">{playerSave.contractSeasons} temporada(s)</span>
+              </div>
+              <div className="pt-1">
+                <div className="flex justify-between text-[11px] font-bold mb-1">
+                  <span className="text-slate-400">Moral com a Torcida</span>
+                  <span className="text-cyan-300">{playerSave.fanApproval}%</span>
+                </div>
+                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-cyan-400" style={{ width: `${playerSave.fanApproval}%` }} />
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={playerSave.fanApproval < 75}
+              onClick={renewPlayerContract}
+              className="w-full min-h-[36px] rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-extrabold text-white cursor-pointer"
+            >
+              Pedir Renovação (+18% Salário)
+            </button>
           </div>
 
           <div className="bg-slate-900/70 border border-white/10 rounded-xl p-4 space-y-2.5">
@@ -2407,12 +2923,15 @@ export const CareerView: React.FC<Props> = ({
             const targetClub = signingCeremony.club;
             const nextLeagueId = targetClub.leagueId || playerSave.leagueId || 'br_d';
             const sameLeague = nextLeagueId === (playerSave.leagueId || club.leagueId);
-            const nextLeagueClubs = TEAMS.filter((t) => t.leagueId === nextLeagueId);
+            const nextLeagueClubs = resolveCareerPool(nextLeagueId, allTeams);
             setPlayerSave({
               ...playerSave,
               clubId: targetClub.id,
               leagueId: nextLeagueId,
               salary: signingCeremony.salary,
+              contractSeasons: 2,
+              goalBonus: Math.max(3, Math.round(signingCeremony.salary * 0.12)),
+              fanApproval: 78,
               ...(sameLeague
                 ? {}
                 : {

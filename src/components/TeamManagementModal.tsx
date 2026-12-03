@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AudioFX } from '../audio/sound';
-import { FormationId, MentalityId, PlayerSpec, TeamSpec } from '../types';
+import { FormationId, MentalityId, PlayerSpec, SquadFormat, TeamSpec } from '../types';
 import { ClubCrest, PlayerSpritePreview } from './ClubPreview';
 
 export interface ManageablePlayer extends PlayerSpec {
@@ -17,6 +17,7 @@ interface TeamManagementModalProps {
   bench: PlayerSpec[];
   formation: FormationId;
   mentality: MentalityId;
+  squadSize?: SquadFormat;
   subsUsed?: number;
   maxSubs?: number;
   captainIdx?: number;
@@ -61,6 +62,42 @@ const PITCH_NODES_5V5: Record<FormationId, { slotLabel: string; left: string; to
   ]
 };
 
+// 6-a-side tactical pitch coordinates in %
+const PITCH_NODES_6V6: Record<FormationId, { slotLabel: string; left: string; top: string }[]> = {
+  '4-3-3': [
+    { slotLabel: 'GOL', left: '50%', top: '84%' },
+    { slotLabel: 'ZAG', left: '50%', top: '64%' },
+    { slotLabel: 'MEI', left: '24%', top: '44%' },
+    { slotLabel: 'MEI', left: '76%', top: '44%' },
+    { slotLabel: 'ATA', left: '37%', top: '19%' },
+    { slotLabel: 'ATA', left: '65%', top: '19%' }
+  ],
+  '4-4-2': [
+    { slotLabel: 'GOL', left: '50%', top: '84%' },
+    { slotLabel: 'ZAG', left: '34%', top: '64%' },
+    { slotLabel: 'MEI', left: '21%', top: '40%' },
+    { slotLabel: 'MEI', left: '78%', top: '40%' },
+    { slotLabel: 'ATA', left: '50%', top: '18%' },
+    { slotLabel: 'ZAG', left: '66%', top: '64%' }
+  ],
+  '4-2-3-1': [
+    { slotLabel: 'GOL', left: '50%', top: '84%' },
+    { slotLabel: 'ZAG', left: '50%', top: '64%' },
+    { slotLabel: 'VOL', left: '28%', top: '48%' },
+    { slotLabel: 'MEI', left: '72%', top: '40%' },
+    { slotLabel: 'ATA', left: '50%', top: '17%' },
+    { slotLabel: 'MEI', left: '50%', top: '35%' }
+  ],
+  '3-5-2': [
+    { slotLabel: 'GOL', left: '50%', top: '84%' },
+    { slotLabel: 'ZAG', left: '50%', top: '62%' },
+    { slotLabel: 'ALA', left: '18%', top: '39%' },
+    { slotLabel: 'ALA', left: '82%', top: '39%' },
+    { slotLabel: 'ATA', left: '38%', top: '17%' },
+    { slotLabel: 'ATA', left: '64%', top: '17%' }
+  ]
+};
+
 export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
   open,
   team,
@@ -69,6 +106,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
   bench,
   formation,
   mentality,
+  squadSize = 5,
   subsUsed,
   maxSubs,
   captainIdx = 4,
@@ -99,8 +137,8 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
 
   if (!open) return null;
 
-  const nodes = PITCH_NODES_5V5[formation];
-  const fiveStarters = starters.slice(0, 5);
+  const nodes = squadSize === 6 ? PITCH_NODES_6V6[formation] : PITCH_NODES_5V5[formation];
+  const fiveStarters = starters.slice(0, squadSize);
   const subsLocked = subsUsed !== undefined && maxSubs !== undefined && subsUsed >= maxSubs;
 
   const handleStarterClick = (idx: number) => {
@@ -146,7 +184,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
             </div>
             <div>
               <h2 className="font-display text-lg sm:text-xl font-black tracking-tight text-white leading-none">
-                Gerenciamento de Elenco · 5v5
+                Gerenciamento de Elenco · {squadSize}v{squadSize}
               </h2>
               <p className="text-[11px] text-blue-200/85 mt-0.5">
                 {team.name} · Esquema {formation}
@@ -159,7 +197,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
             <div className="flex items-center gap-1 sm:gap-2 border-b border-white/10">
               {(
                 [
-                  ['squad', 'Escalação (5)'],
+                  ['squad', `Escalação (${fiveStarters.length})`],
                   ['tactics', 'Táticas'],
                   ['assignments', 'Batedores']
                 ] as const
@@ -220,7 +258,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                 <div className="absolute top-2.5 left-3 z-10 px-2.5 py-1 rounded bg-slate-950/60 border border-white/15 text-[10px] font-bold text-cyan-200">
                   {selectedStarter !== null
                     ? `Selecionado: ${fiveStarters[selectedStarter]?.name} — clique em um reserva abaixo${onSwapStarters ? ' ou outro titular' : ''}`
-                    : '5 Titulares em campo · Clique em um jogador para substituir'}
+                    : `${fiveStarters.length} Titulares em campo · Clique em um jogador para substituir`}
                 </div>
 
                 {/* Exact 5 Starter Nodes on the Pitch */}
@@ -374,7 +412,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-[#061868]/80 border border-white/15 rounded-xl p-4 space-y-3">
                 <div className="text-xs font-extrabold uppercase tracking-wider text-cyan-200">
-                  Esquema Tático (5v5)
+                  Esquema Tático ({squadSize}v{squadSize})
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   {(
@@ -524,7 +562,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
         <div className="px-4 sm:px-6 py-2.5 bg-[#05124c] border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-100/90">
           <div className="flex flex-wrap items-center gap-4">
             <span><strong className="text-cyan-300">●</strong> Clique no titular + reserva para substituir</span>
-            <span><strong className="text-emerald-300">5v5</strong> Escalação oficial do BRFC</span>
+            <span><strong className="text-emerald-300">{squadSize}v{squadSize}</strong> Escalação oficial do BRFC</span>
           </div>
           <button
             type="button"

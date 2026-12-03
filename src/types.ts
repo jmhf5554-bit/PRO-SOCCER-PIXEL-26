@@ -129,6 +129,21 @@ export interface OnlineGuestInput {
   switchJust: boolean;
 }
 
+export type SquadFormat = 5 | 6;
+export type CameraZoomMode = 'close' | 'normal' | 'wide';
+
+export type PlayerAction =
+  | 'idle'
+  | 'run'
+  | 'kick'
+  | 'tackle'
+  | 'dive'
+  | 'celebrate'
+  | 'volley'
+  | 'bicycle'
+  | 'diving_header'
+  | 'scorpion';
+
 export type CelebrateVariant =
   | 'siuuu'
   | 'airplane'
@@ -165,7 +180,7 @@ export interface OnlineSyncedState {
     dirX: number;
     frame: number;
     animTime: number;
-    action: 'idle' | 'run' | 'kick' | 'tackle' | 'dive' | 'celebrate' | 'volley';
+    action: PlayerAction;
     diveDir: number;
     ejected: boolean;
     stamina: number;
@@ -202,6 +217,15 @@ export interface OnlinePresenceEvent {
   ts: number;
 }
 
+export interface CustomTournamentSpec {
+  id: string;
+  name: string;
+  format: 'league' | 'knockout';
+  squadSize: SquadFormat;
+  teamIds: string[];
+  createdAt: number;
+}
+
 export interface MatchConfig {
   mode: GameMode;
   homeTeam: TeamSpec;
@@ -214,6 +238,8 @@ export interface MatchConfig {
   mentality?: MentalityId;
   weather?: WeatherId;
   matchDurationSec?: number;
+  squadSize?: SquadFormat;
+  cameraZoom?: CameraZoomMode;
   lockedPlayerSlot?: number; // for Player Career
   customPlayer?: PlayerSpec;
   onlineBridge?: OnlineBridge;

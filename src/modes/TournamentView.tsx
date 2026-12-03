@@ -1,8 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChampionshipTrophy, ClubCrest } from '../components/ClubPreview';
 import { TeamPickerModal } from '../components/TeamPickerModal';
-import { DIFFICULTIES, LEAGUES, TEAMS, isKitClash } from '../data/leagues';
-import { DifficultyId, MatchConfig, MatchResult, TeamSpec } from '../types';
+import { DIFFICULTIES, isKitClash } from '../data/leagues';
+import {
+  findAnyTeamById,
+  getAllLeagues,
+  getAllTeams,
+  getCustomTournaments,
+  getGameSettings,
+  subscribeCustomStudio
+} from '../data/customStudio';
+import { CustomTournamentSpec, DifficultyId, MatchConfig, MatchResult, TeamSpec } from '../types';
 
 type CompKind = 'league' | 'knockout16' | 'knockout8' | 'worldcup';
 
@@ -66,13 +74,17 @@ interface ScorerEntry {
 
 interface Props {
   defaultDifficulty?: DifficultyId;
+  initialCustomTournament?: CustomTournamentSpec | null;
+  onOpenStudio?: () => void;
   onStartMatch: (cfg: MatchConfig, onComplete: (res: MatchResult) => void) => void;
   onBack: () => void;
 }
 
 function buildRoundRobin(teams: TeamSpec[], doubleRound = false): Fixture[][] {
   const ids = teams.map((t) => t.id);
+  if (ids.length % 2 === 1) ids.push('__BYE__');
   const n = ids.length;
+  if (n < 2) return [];
   const rounds: Fixture[][] = [];
   const arr = [...ids];
   for (let r = 0; r < n - 1; r++) {
@@ -80,6 +92,7 @@ function buildRoundRobin(teams: TeamSpec[], doubleRound = false): Fixture[][] {
     for (let i = 0; i < n / 2; i++) {
       const a = arr[i];
       const b = arr[n - 1 - i];
+      if (a === '__BYE__' || b === '__BYE__') continue;
       round.push(r % 2 === 0 ? { homeId: a, awayId: b } : { homeId: b, awayId: a });
     }
     rounds.push(round);
@@ -176,13 +189,28 @@ function pairIntoKnockout(teams: TeamSpec[]): Fixture[] {
   return res;
 }
 
-export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', onStartMatch, onBack }) => {
-  const clubLeagues = useMemo(() => LEAGUES.filter((l) => !l.isNational), []);
-  const [compCategory, setCompCategory] = useState<'league' | 'cup'>('league');
+export const TournamentView: React.FC<Props> = ({
+  defaultDifficulty = 'amador',
+  initialCustomTournament = null,
+  onOpenStudio,
+  onStartMatch,
+  onBack
+}) => {
+  const [studioTick, setStudioTick] = useState(0);
+  useEffect(() => subscribeCustomStudio(() => setStudioTick((n) => n + 1)), []);
+
+  const allTeams = useMemo(() => getAllTeams(), [studioTick]);
+  const clubLeagues = useMemo(() => getAllLeagues().filter((l) => !l.isNational), [studioTick]);
+  const customTournaments = useMemo(() => getCustomTournaments(), [studioTick]);
+
+  const [compCategory, setCompCategory] = useState<'league' | 'cup' | 'custom'>(
+    initialCustomTournament ? 'custom' : 'league'
+  );
   const [selectedLeagueId, setSelectedLeagueId] = useState<string>('brasileirao');
   const [selectedCupId, setSelectedCupId] = useState<string>('libertadores');
+  const [selectedCustomId, setSelectedCustomId] = useState<string>(initialCustomTournament?.id || '');
   const [difficulty, setDifficulty] = useState<DifficultyId>(defaultDifficulty);
-  const [userTeamId, setUserTeamId] = useState<string>('flamengo');
+  const [userTeamId, setUserTeamId] = useState<string>(initialCustomTournament?.teamIds[0] || 'flamengo');
   const [started, setStarted] = useState(false);
   const [crestPickerOpen, setCrestPickerOpen] = useState(false);
 
@@ -203,9 +231,32 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     if (!started) setDifficulty(defaultDifficulty);
   }, [defaultDifficulty, started]);
 
-  const compId = compCategory === 'league' ? selectedLeagueId : selectedCupId;
+  useEffect(() => {
+    if (initialCustomTournament) {
+      setCompCategory('custom');
+      setSelectedCustomId(initialCustomTournament.id);
+      if (initialCustomTournament.teamIds[0]) setUserTeamId(initialCustomTournament.teamIds[0]);
+      setStarted(false);
+    }
+  }, [initialCustomTournament]);
+
+  const selectedCustom = useMemo(() => {
+    if (compCategory !== 'custom') return null;
+    return customTournaments.find((c) => c.id === selectedCustomId) || customTournaments[0] || null;
+  }, [compCategory, customTournaments, selectedCustomId]);
+
+  const compId = compCategory === 'league' ? selectedLeagueId : compCategory === 'cup' ? selectedCupId : selectedCustom?.id || 'custom';
 
   const compMeta: CompMeta = useMemo(() => {
+    if (compCategory === 'custom' && selectedCustom) {
+      return {
+        id: selectedCustom.id,
+        name: selectedCustom.name,
+        subtitle: `${selectedCustom.teamIds.length} clubes · ${selectedCustom.format === 'league' ? 'Pontos corridos' : 'Mata-mata'} · ${selectedCustom.squadSize}v${selectedCustom.squadSize}`,
+        format: selectedCustom.format === 'league' ? 'league' : selectedCustom.teamIds.length > 8 ? 'knockout16' : 'knockout8',
+        badgeColor: 'from-amber-950/80 to-slate-900 border-amber-400/50'
+      };
+    }
     if (compCategory === 'cup') {
       return CUP_COMPETITIONS.find((c) => c.id === selectedCupId) || CUP_COMPETITIONS[0];
     }
@@ -213,22 +264,29 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     return {
       id: lg.id,
       name: lg.name,
-      subtitle: '20 clubes · Pontos corridos (19 rodadas)',
+      subtitle: 'Pontos corridos com clubes oficiais e editados',
       format: 'league',
       badgeColor: 'from-emerald-950/80 to-slate-900 border-emerald-400/50'
     };
-  }, [compCategory, selectedLeagueId, selectedCupId, clubLeagues]);
+  }, [compCategory, selectedLeagueId, selectedCupId, selectedCustom, clubLeagues]);
 
   const compTeams = useMemo(() => {
-    if (compId === 'copabrasil') return TEAMS.filter((t) => t.leagueId === 'brasileirao' || t.leagueId === 'br_b');
+    if (compCategory === 'custom' && selectedCustom) {
+      const list = selectedCustom.teamIds
+        .map((id) => findAnyTeamById(id))
+        .filter((t): t is TeamSpec => Boolean(t));
+      if (list.length >= 2) return list;
+    }
+    if (compId === 'copabrasil') return allTeams.filter((t) => t.leagueId === 'brasileirao' || t.leagueId === 'br_b');
     if (compId === 'libertadores') {
-      return TEAMS.filter((t) =>
+      return allTeams.filter((t) =>
         ['brasileirao', 'argentina', 'colombia', 'chile', 'uruguay', 'ecuador', 'paraguay'].includes(t.leagueId)
       );
     }
-    if (compId === 'copamundo') return TEAMS.filter((t) => t.leagueId === 'selecoes');
-    return TEAMS.filter((t) => t.leagueId === compId);
-  }, [compId]);
+    if (compId === 'copamundo') return allTeams.filter((t) => t.leagueId === 'selecoes');
+    const byLeague = allTeams.filter((t) => t.leagueId === compId);
+    return byLeague.length >= 2 ? byLeague : allTeams.filter((t) => t.leagueId === 'brasileirao');
+  }, [compCategory, selectedCustom, compId, allTeams]);
 
   const userTeam = compTeams.find((t) => t.id === userTeamId) || compTeams[0];
 
@@ -250,7 +308,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     }
   };
 
-  const findCompTeam = (id: string) => compTeams.find((t) => t.id === id) || TEAMS.find((t) => t.id === id) || compTeams[0];
+  const findCompTeam = (id: string) => compTeams.find((t) => t.id === id) || findAnyTeamById(id) || compTeams[0];
 
   const startCompetition = () => {
     setRoundIdx(0);
@@ -263,7 +321,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     setLastPenaltyNote('');
 
     if (compMeta.format === 'league') {
-      setRounds(buildRoundRobin(compTeams, compTeams.length <= 4));
+      setRounds(buildRoundRobin(compTeams, compTeams.length <= 6));
       setGroupBRounds([]);
       setStage('group');
     } else if (compMeta.format === 'worldcup') {
@@ -272,20 +330,27 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
       setRounds(buildRoundRobin(ordered.slice(0, 4)));
       setGroupBRounds(buildRoundRobin(ordered.slice(4, 8)));
       setStage('group');
-    } else if (compMeta.format === 'knockout16') {
+    } else if (compMeta.format === 'knockout16' && compTeams.length >= 16) {
       const others = compTeams.filter((t) => t.id !== userTeam.id).sort(() => Math.random() - 0.5);
       const seeded = [userTeam, ...others.slice(0, 15)];
       setRounds([]);
       setGroupBRounds([]);
       setR16Matches(pairIntoKnockout(seeded));
       setStage('r16');
-    } else {
+    } else if (compTeams.length >= 8) {
       const others = compTeams.filter((t) => t.id !== userTeam.id).sort(() => Math.random() - 0.5);
       const seeded = [userTeam, ...others.slice(0, 7)];
       setRounds([]);
       setGroupBRounds([]);
       setQfMatches(pairIntoKnockout(seeded));
       setStage('qf');
+    } else {
+      const others = compTeams.filter((t) => t.id !== userTeam.id).sort(() => Math.random() - 0.5);
+      const seeded = [userTeam, ...others.slice(0, 3)];
+      setRounds([]);
+      setGroupBRounds([]);
+      setSemiMatches(pairIntoKnockout(seeded));
+      setStage('semi');
     }
     setStarted(true);
   };
@@ -402,6 +467,8 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
     const oppTeam = findCompTeam(oppId);
     const clash = isKitClash(userTeam, oppTeam);
 
+    const gs = getGameSettings();
+    const squadSize = compCategory === 'custom' && selectedCustom ? selectedCustom.squadSize : gs.squadSize;
     onStartMatch(
       {
         mode: 'tournament',
@@ -410,6 +477,8 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
         homeUseAway: false,
         awayUseAway: clash,
         difficulty,
+        squadSize,
+        cameraZoom: gs.cameraZoom,
         isFinal: stage === 'final',
         competitionLabel: compMeta.name
       },
@@ -611,12 +680,12 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
           </button>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => {
               setCompCategory('league');
-              const first = TEAMS.find((t) => t.leagueId === selectedLeagueId);
+              const first = allTeams.find((t) => t.leagueId === selectedLeagueId);
               if (first) setUserTeamId(first.id);
             }}
             className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
@@ -625,7 +694,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
                 : 'bg-slate-900 text-slate-300 border-white/15 hover:border-white/30'
             }`}
           >
-            Ligas Nacionais (27 · 20 Times)
+            Ligas Nacionais ({clubLeagues.length})
           </button>
           <button
             type="button"
@@ -633,8 +702,8 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
               setCompCategory('cup');
               const first =
                 selectedCupId === 'copamundo'
-                  ? TEAMS.find((t) => t.leagueId === 'selecoes')
-                  : TEAMS.find((t) => t.leagueId === 'brasileirao');
+                  ? allTeams.find((t) => t.leagueId === 'selecoes')
+                  : allTeams.find((t) => t.leagueId === 'brasileirao');
               if (first) setUserTeamId(first.id);
             }}
             className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
@@ -645,15 +714,74 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
           >
             Copas &amp; Mata-Mata (3)
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCompCategory('custom');
+              const target = customTournaments.find((c) => c.id === selectedCustomId) || customTournaments[0];
+              if (target) {
+                setSelectedCustomId(target.id);
+                if (target.teamIds[0]) setUserTeamId(target.teamIds[0]);
+              }
+            }}
+            className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
+              compCategory === 'custom'
+                ? 'bg-amber-400 text-slate-950 border-amber-300'
+                : 'bg-slate-900 text-slate-300 border-white/15 hover:border-white/30'
+            }`}
+          >
+            Torneios Próprios ({customTournaments.length})
+          </button>
         </div>
 
-        {compCategory === 'league' ? (
+        {compCategory === 'custom' ? (
+          <div className="bg-slate-900/80 border border-amber-400/25 rounded-xl p-4 space-y-3">
+            {customTournaments.length === 0 ? (
+              <div className="text-center py-4 space-y-2.5">
+                <div className="text-sm font-bold text-slate-200">Nenhum torneio personalizado criado ainda.</div>
+                <p className="text-xs text-slate-400">Crie ligas ou copas com seus clubes e times do Estúdio!</p>
+                {onOpenStudio && (
+                  <button
+                    type="button"
+                    onClick={onOpenStudio}
+                    className="min-h-[38px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-black text-slate-950 cursor-pointer"
+                  >
+                    Abrir Estúdio de Torneios →
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {customTournaments.map((ct) => (
+                  <button
+                    key={ct.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomId(ct.id);
+                      if (ct.teamIds[0]) setUserTeamId(ct.teamIds[0]);
+                    }}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition ${
+                      selectedCustom?.id === ct.id
+                        ? 'bg-amber-950/50 border-amber-400 text-white'
+                        : 'bg-slate-950/90 border-white/10 text-slate-300 hover:border-amber-400/50'
+                    }`}
+                  >
+                    <div className="font-display text-sm font-black truncate">{ct.name}</div>
+                    <div className="text-[11px] text-amber-300 font-mono mt-0.5">
+                      {ct.teamIds.length} times · {ct.format === 'league' ? 'Liga' : 'Mata-Mata'} · {ct.squadSize}v{ct.squadSize}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : compCategory === 'league' ? (
           <div className="bg-slate-900/80 border border-emerald-400/25 rounded-xl p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-                Selecione o Campeonato ({clubLeagues.length} ligas · 20 clubes por liga)
+                Selecione o Campeonato ({clubLeagues.length} ligas)
               </span>
-              <span className="text-[11px] text-amber-300 font-bold">19 rodadas de pontos corridos</span>
+              <span className="text-[11px] text-amber-300 font-bold">Pontos corridos</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
               {clubLeagues.map((lg) => (
@@ -662,7 +790,7 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
                   type="button"
                   onClick={() => {
                     setSelectedLeagueId(lg.id);
-                    const first = TEAMS.find((t) => t.leagueId === lg.id);
+                    const first = allTeams.find((t) => t.leagueId === lg.id);
                     if (first) setUserTeamId(first.id);
                   }}
                   className={`px-3 py-2 rounded-xl border text-left text-xs font-bold cursor-pointer transition ${
@@ -686,8 +814,8 @@ export const TournamentView: React.FC<Props> = ({ defaultDifficulty = 'amador', 
                   setSelectedCupId(c.id);
                   const list =
                     c.id === 'copamundo'
-                      ? TEAMS.filter((t) => t.leagueId === 'selecoes')
-                      : TEAMS.filter((t) => t.leagueId === 'brasileirao');
+                      ? allTeams.filter((t) => t.leagueId === 'selecoes')
+                      : allTeams.filter((t) => t.leagueId === 'brasileirao');
                   if (list[0]) setUserTeamId(list[0].id);
                 }}
                 className={`p-3.5 rounded-xl border text-left cursor-pointer transition bg-gradient-to-br ${

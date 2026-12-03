@@ -1,4 +1,4 @@
-import { CelebrateVariant, PlayerSpec, SkinToneId, TeamSpec } from '../types';
+import { CelebrateVariant, PlayerAction, PlayerSpec, SkinToneId, TeamSpec } from '../types';
 
 const SKIN_TONES: Record<SkinToneId, { base: string; shade: string; highlight: string }> = {
   fair:  { base: '#f5caa4', shade: '#ce8f64', highlight: '#ffebd6' },
@@ -11,7 +11,7 @@ const SKIN_TONES: Record<SkinToneId, { base: string; shade: string; highlight: s
 export interface SpriteOpts {
   dirX: number;
   frame: number;
-  action: 'idle' | 'run' | 'kick' | 'tackle' | 'dive' | 'celebrate' | 'volley';
+  action: PlayerAction;
   diveDir?: number;
   shadow?: boolean;
   isReferee?: boolean;
@@ -721,7 +721,8 @@ export function drawHDPlayerSprite(
   }
 
   const celebrateVariant = opts.celebrateVariant || 'siuuu';
-  const cacheKey = `classic32|${team.id}|${useAway ? 1 : 0}|${player.num}|${player.skin}|${player.hair}|${player.hairColor}|${player.beard ? 1 : 0}|${player.headband || ''}|${player.boots}|${isGK ? 1 : 0}|${isRef ? 1 : 0}|${action}|${animSlot}|${dir}|${action === 'dive' ? diveDir : 0}|${action === 'celebrate' ? celebrateVariant : ''}`;
+  const kitSig = `${team.kit.pattern}_${team.kit.c1}_${team.kit.c2}_${team.kit.shorts}`;
+  const cacheKey = `classic32|${team.id}|${kitSig}|${useAway ? 1 : 0}|${player.num}|${player.skin}|${player.hair}|${player.hairColor}|${player.beard ? 1 : 0}|${player.headband || ''}|${player.boots}|${isGK ? 1 : 0}|${isRef ? 1 : 0}|${action}|${animSlot}|${dir}|${action === 'dive' ? diveDir : 0}|${action === 'celebrate' ? celebrateVariant : ''}`;
   let cached = playerFrameCache.get(cacheKey);
 
   const gridW = 32;
@@ -807,6 +808,47 @@ export function drawHDPlayerSprite(
       drawArm(cx - 3 - dir, cy - 4, cx - 7 - dir, cy + 2, true);
       drawArm(cx + 3 - dir, cy - 4, cx + 6 - dir, cy - 7, false);
       paintPixelHead(g, cx - dir * 4, cy - 10, player, skin, dir, action);
+    } else if (action === 'bicycle') {
+      // Bicicleta! Mid-air inverted overhead kick pose
+      const cx = 16;
+      const cy = 17;
+      // Supporting tucked leg + soaring overhead kicking boot!
+      drawLeg(cx + dir * 2, cy + 2, cx + dir * 7, cy + 5, true);
+      drawLeg(cx + dir * 1, cy - 1, cx - dir * 2, cy - 11, false);
+      g.rect(cx - 2, cy - 1, 6, 4, shortsRamp.base);
+      // Tilted inverted torso
+      paintPixelTorso(g, cx - 4 - dir * 2, cy - 2, 7, 5, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+      // Arms flared out for airborne balance
+      drawArm(cx - dir * 3, cy, cx - dir * 8, cy + 5, true);
+      drawArm(cx - dir * 2, cy - 2, cx + dir * 3, cy + 6, false);
+      // Head dropped back looking up at the ball
+      paintPixelHead(g, cx - dir * 6, cy + 3, player, skin, dir, 'celebrate');
+    } else if (action === 'diving_header') {
+      // Peixinho! Horizontal airborne diving header launching forward
+      const cx = 16;
+      const cy = 17;
+      // Legs trailing dynamically backward in mid-air
+      drawLeg(cx - dir * 4, cy + 1, cx - dir * 11, cy - 2, true);
+      drawLeg(cx - dir * 4, cy + 2, cx - dir * 10, cy + 3, false);
+      g.rect(cx - 4 - dir * 2, cy, 6, 4, shortsRamp.base);
+      // Horizontal flying torso
+      paintPixelTorso(g, cx - 3, cy - 1, 7, 5, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+      // Arms swept back like wings
+      drawArm(cx, cy, cx - dir * 6, cy - 5, true);
+      drawArm(cx + dir, cy + 2, cx - dir * 5, cy + 6, false);
+      // Head leading forward into the header
+      paintPixelHead(g, cx + dir * 6, cy - 1, player, skin, dir, 'kick');
+    } else if (action === 'scorpion') {
+      // Chute Escorpião! Diving forward while flicking heels high up over the back
+      const cx = 16;
+      const cy = 18;
+      // Both heels flicking up overhead behind torso
+      drawLeg(cx - dir * 2, cy, cx - dir * 6, cy - 10, true);
+      drawLeg(cx - dir * 1, cy + 1, cx - dir * 4, cy - 11, false);
+      g.rect(cx - 3, cy, 6, 4, shortsRamp.base);
+      paintPixelTorso(g, cx - 2, cy + 1, 7, 5, shirtC1, shirtC2, shirtC3, team, useAway, isGK, isRef);
+      drawArm(cx + dir * 3, cy + 2, cx + dir * 7, cy + 8, false);
+      paintPixelHead(g, cx + dir * 6, cy + 2, player, skin, dir, 'celebrate');
     } else {
       const runStrides = [3, 0, -3, 0];
       const runBobs = [0, -1, 0, -1];

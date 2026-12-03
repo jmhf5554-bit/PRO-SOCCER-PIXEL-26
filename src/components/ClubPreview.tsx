@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { drawClubCrest, drawHDPlayerSprite, drawMiniJerseyIcon, drawScoutCharacter } from '../game/sprites';
-import { PlayerSpec, TeamSpec } from '../types';
+import { PlayerAction, PlayerSpec, TeamSpec } from '../types';
 
 export const ClubCrest: React.FC<{ team: TeamSpec; className?: string }> = ({ team, className = 'w-6 h-6' }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -28,7 +28,7 @@ export const PlayerSpritePreview: React.FC<{
   useAway?: boolean;
   className?: string;
   spriteScale?: number;
-  action?: 'idle' | 'celebrate';
+  action?: PlayerAction;
 }> = ({ player, team, useAway = false, className = 'w-12 h-14', spriteScale = 2, action = 'idle' }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
   const intScale = Math.max(1, Math.round(spriteScale));
