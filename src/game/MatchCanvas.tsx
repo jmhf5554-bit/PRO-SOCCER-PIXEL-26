@@ -29,6 +29,34 @@ import {
   drawSoccerBallHD
 } from './sprites';
 
+type HighlightKind =
+  | 'attack_build'
+  | 'counter_attack'
+  | 'wing_cross'
+  | 'free_kick'
+  | 'corner'
+  | 'penalty'
+  | 'defend_danger';
+
+interface SimEventItem {
+  id: number;
+  minute: number;
+  icon: string;
+  text: string;
+  side: 'home' | 'away' | 'neutral';
+}
+
+interface SimUiState {
+  active: boolean;
+  minute: number;
+  halftimePaused: boolean;
+  speed: 1 | 2;
+  fastSim: boolean;
+  homeMomentum: number;
+  events: SimEventItem[];
+  highlightBanner: { title: string; subtitle: string; isDefense?: boolean } | null;
+}
+
 interface Props {
   config: MatchConfig;
   onFinish: (result: MatchResult) => void;
@@ -249,7 +277,7 @@ const REFEREE_SPEC: PlayerSpec = {
 };
 
 const LED_ADS = [
-  'BRFC  ·  SÉRIE A  ·  TRANSMISSÃO OFICIAL',
+  'BRFC 26  ·  TRANSMISSÃO OFICIAL AO VIVO',
   'TEMPORADA OFICIAL  ·  FAIR PLAY  ·  AO VIVO',
   'COPA DO BRASIL  ·  ESTÁDIO NACIONAL  ·  HD'
 ];
@@ -315,7 +343,22 @@ export const MatchCanvas: React.FC<Props> = ({
   const isOnlineMode = config.mode === 'online_host' || isOnlineGuestMode;
   const isCareerMode = config.mode === 'career_player' || config.mode === 'career_manager';
   const isTrainingMode = config.mode === 'training';
-  const [isPreMatch, setIsPreMatch] = useState(!isOnlineMode && !isCareerMode && !isTrainingMode);
+  const isHighlightsMode =
+    !isTrainingMode &&
+    !isOnlineMode &&
+    config.mode !== 'two_player' &&
+    (config.matchFormat ?? getGameSettings().matchFormat) === 'highlights';
+  const [isPreMatch, setIsPreMatch] = useState(!isOnlineMode && !isCareerMode && !isTrainingMode && !isHighlightsMode);
+  const [simUi, setSimUi] = useState<SimUiState>({
+    active: isHighlightsMode,
+    minute: 0,
+    halftimePaused: false,
+    speed: 1,
+    fastSim: false,
+    homeMomentum: 52,
+    events: [],
+    highlightBanner: null
+  });
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return Boolean(window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
@@ -382,6 +425,9 @@ export const MatchCanvas: React.FC<Props> = ({
   const cameraZoomRef = useRef<CameraZoomMode>(cameraZoom);
   const benchListRef = useRef<PlayerSpec[]>(initialBench);
   const pendingSubRef = useRef<{ starterIdx: number; benchIdx: number } | null>(null);
+  const simSpeedRef = useRef<1 | 2>(1);
+  const simFastForwardRef = useRef(false);
+  const simHalftimeResumeRef = useRef(false);
   const onFinishRef = useRef(onFinish);
 
   useEffect(() => {
@@ -471,8 +517,36 @@ export const MatchCanvas: React.FC<Props> = ({
     const isOnlineGuest = config.mode === 'online_guest';
     const isOnline = isOnlineHost || isOnlineGuest;
     const isCareer = config.mode === 'career_player' || config.mode === 'career_manager';
-    const skipPreMatchScreen = isTraining || isOnline || isCareer;
+    const isHighlights =
+      !isTraining &&
+      !isOnline &&
+      !isTwoPlayer &&
+      (config.matchFormat ?? getGameSettings().matchFormat) === 'highlights';
+    const skipPreMatchScreen = isTraining || isOnline || isCareer || isHighlights;
     setIsPreMatch(!skipPreMatchScreen);
+    simSpeedRef.current = 1;
+    simFastForwardRef.current = false;
+    simHalftimeResumeRef.current = false;
+    setSimUi({
+      active: isHighlights,
+      minute: 0,
+      halftimePaused: false,
+      speed: 1,
+      fastSim: false,
+      homeMomentum: Math.max(35, Math.min(68, 50 + Math.round((config.homeTeam.ovr - config.awayTeam.ovr) * 0.8))),
+      events: isHighlights
+        ? [
+            {
+              id: 1,
+              minute: 0,
+              icon: '⏱️',
+              text: `Pontapé inicial! ${config.homeTeam.name} vs ${config.awayTeam.name}`,
+              side: 'neutral'
+            }
+          ]
+        : [],
+      highlightBanner: null
+    });
     const hasHumanAway = isTwoPlayer || isOnlineHost;
     const lockedIdx = config.lockedPlayerSlot;
 
@@ -568,8 +642,9 @@ export const MatchCanvas: React.FC<Props> = ({
     };
 
     const g = {
-      state: (skipPreMatchScreen ? 'PLAYING' : 'PRE_MATCH') as
+      state: (isHighlights ? 'SIMULATING' : skipPreMatchScreen ? 'PLAYING' : 'PRE_MATCH') as
         | 'PRE_MATCH'
+        | 'SIMULATING'
         | 'PLAYING'
         | 'SET_PIECE'
         | 'GOAL_CELEBRATION'
@@ -689,8 +764,95 @@ export const MatchCanvas: React.FC<Props> = ({
       replayBuffer: [] as ReplayFrame[],
       replayFrames: [] as ReplayFrame[],
       replayIdx: 0,
-      replayAcc: 0
+      replayAcc: 0,
+      sim: {
+        minute: 0,
+        halftimeDone: false,
+        nextAmbientAt: 5 + Math.random() * 6,
+        eventSeq: 2,
+        events: (isHighlights
+          ? [
+              {
+                id: 1,
+                minute: 0,
+                icon: '⏱️',
+                text: `Pontapé inicial! ${config.homeTeam.name} vs ${config.awayTeam.name}`,
+                side: 'neutral' as const
+              }
+            ]
+          : []) as SimEventItem[],
+        schedule: [] as { minute: number; kind: HighlightKind; triggered: boolean }[],
+        momentum: Math.max(35, Math.min(68, 50 + Math.round((config.homeTeam.ovr - config.awayTeam.ovr) * 0.8))),
+        bannerTitle: '',
+        bannerSub: '',
+        bannerIsDefense: false,
+        bannerTtl: 0
+      },
+      highlightActive: null as {
+        kind: HighlightKind;
+        timer: number;
+        maxTimer: number;
+        loseBallTimer: number;
+        gkHoldTimer: number;
+        isDefense: boolean;
+        resolved: boolean;
+      } | null,
+      pointerSwipe: {
+        active: false,
+        pointerId: -1,
+        startX: 0,
+        startY: 0,
+        curX: 0,
+        curY: 0,
+        midX: 0,
+        midY: 0,
+        maxDist: 0,
+        hasBallAtStart: false,
+        steerSx: 0,
+        steerSy: 0
+      }
     };
+
+    const pushSimEvent = (minute: number, icon: string, text: string, side: 'home' | 'away' | 'neutral' = 'neutral') => {
+      g.sim.events = [
+        { id: g.sim.eventSeq++, minute: Math.max(0, Math.min(90, Math.round(minute))), icon, text, side },
+        ...g.sim.events
+      ].slice(0, 18);
+    };
+
+    if (isHighlights) {
+      const ovrEdge = Math.max(-10, Math.min(10, config.homeTeam.ovr - config.awayTeam.ovr));
+      const tacticAttackBoost = mentalityRef.current === 'pressao_alta' ? 0.08 : mentalityRef.current === 'retranca' ? -0.07 : 0;
+      const diffPenalty = config.difficulty === 'lenda' ? -0.1 : config.difficulty === 'profissional' ? -0.05 : 0.04;
+      const homeAttackChance = Math.max(0.42, Math.min(0.76, 0.58 + ovrEdge * 0.012 + tacticAttackBoost + diffPenalty));
+      const pickAtkKind = (allowPen: boolean): HighlightKind => {
+        const r = Math.random();
+        if (allowPen && r < 0.11) return 'penalty';
+        if (r < 0.34) return 'attack_build';
+        if (r < 0.56) return 'counter_attack';
+        if (r < 0.74) return 'wing_cross';
+        if (r < 0.88) return 'free_kick';
+        return 'corner';
+      };
+      const firstHalfSlots = [
+        Math.round(7 + Math.random() * 6),
+        Math.round(20 + Math.random() * 7),
+        Math.round(34 + Math.random() * 8)
+      ];
+      const secondHalfSlots = [
+        Math.round(50 + Math.random() * 7),
+        Math.round(64 + Math.random() * 8),
+        Math.round(78 + Math.random() * 9)
+      ];
+      const allSlots = [...firstHalfSlots, ...secondHalfSlots];
+      let penaltyUsed = false;
+      g.sim.schedule = allSlots.map((min) => {
+        const isAtk = Math.random() < homeAttackChance;
+        const kind: HighlightKind = isAtk ? pickAtkKind(!penaltyUsed) : 'defend_danger';
+        if (kind === 'penalty') penaltyUsed = true;
+        return { minute: min, kind, triggered: false };
+      });
+    }
 
     const applyFormationAndMentality = () => {
       const coordsTable = activeSquadSize === 6 ? FORMATION_COORDS_6V6 : FORMATION_COORDS;
@@ -854,7 +1016,7 @@ export const MatchCanvas: React.FC<Props> = ({
         g.bannerText = 'ESCANTEIO!';
         g.bannerSub =
           side === 'home' || hasHumanAway
-            ? `${teamAbbr} · W/S Mira · A/D Efeito · L/Espaço Cruza · J Passe`
+            ? `${teamAbbr} · A/D Mira · W/S Efeito · L/Espaço Cruza · J Passe`
             : `${teamLabel} na bola parada`;
       } else if (kind === 'throw_in') {
         const edgeSign = y >= 0 ? 1 : -1;
@@ -899,7 +1061,7 @@ export const MatchCanvas: React.FC<Props> = ({
           wp.action = 'idle';
         });
         g.bannerText = 'COBRANÇA DE FALTA';
-        g.bannerSub = `${teamAbbr} · W/S Mira · A/D Curva · Espaço/K Chuta · J Passe`;
+        g.bannerSub = `${teamAbbr} · A/D Mira · W/S Curva · Deslize/Espaço Chuta · J Passe`;
       }
 
       g.bannerTimer = 1.65;
@@ -960,7 +1122,7 @@ export const MatchCanvas: React.FC<Props> = ({
         }
         setupSetPiece('penalty', 'home', PITCH.halfW - 82, 0);
         g.bannerText = `PÊNALTI ${g.training.penHistory.length + 1}/5`;
-        g.bannerSub = 'W/S escolhe o canto · Segure Espaço ou K para bater!';
+        g.bannerSub = 'A/D ou Deslize p/ cima p/ bater no canto!';
         g.bannerTimer = 1.4;
         return;
       }
@@ -970,7 +1132,7 @@ export const MatchCanvas: React.FC<Props> = ({
         const fy = (Math.random() - 0.5) * 145;
         setupSetPiece('free_kick', 'home', fx, fy);
         g.bannerText = 'TREINO DE FALTAS';
-        g.bannerSub = 'Acerte os alvos nos ângulos (+250 pts) · A/D Curva · W/S Mira';
+        g.bannerSub = 'Deslize com curva ou use A/D + Espaço para acertar o ângulo (+250 pts)';
         g.bannerTimer = 1.5;
         return;
       }
@@ -1069,7 +1231,7 @@ export const MatchCanvas: React.FC<Props> = ({
     } else {
       resetPositions('home');
       if (isOnline || isCareer) AudioFX.playWhistle('kickoff');
-      if (config.isFinal) {
+      if (config.isFinal && !isHighlights) {
         AudioFX.playFinalFanfare();
         spawnConfetti(0, 0, config.homeTeam);
         spawnConfetti(0, 0, config.awayTeam);
@@ -1225,20 +1387,45 @@ export const MatchCanvas: React.FC<Props> = ({
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
 
-    // 2.5D Pixel Art Perspective Projection (640x360 crisp internal resolution) + 3-tier Zoom
+    const toCanvasCoords = (clientX: number, clientY: number) => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return { x: CANVAS_W * 0.5, y: CANVAS_H * 0.5 };
+      return {
+        x: ((clientX - rect.left) / rect.width) * CANVAS_W,
+        y: ((clientY - rect.top) / rect.height) * CANVAS_H
+      };
+    };
+
+    // 2.5D Forward-Goal Perspective Projection (640x360 crisp internal resolution):
+    // +X (opponent goal) projects UPWARD toward the top of the screen; +Y projects LEFT/RIGHT.
     const worldToScreen = (wx: number, wy: number, wz = 0, camOverride?: { x: number; y: number }) => {
       const cx = camOverride ? camOverride.x : g.camX;
       const cy = camOverride ? camOverride.y : g.camY;
       const dx = wx - cx;
       const dy = wy - cy;
       const zMode = cameraZoomRef.current;
-      const zoomMult = zMode === 'close' ? 1.18 : zMode === 'wide' ? 0.84 : 1.0;
-      const persp = Math.max(0.55, 1 + dy * 0.00072);
-      const yFactor = 0.94 + dy * 0.00018;
+      const zoomMult = zMode === 'close' ? 1.15 : zMode === 'wide' ? 0.84 : 1.0;
+      const persp = Math.max(0.54, Math.min(1.36, 1 - dx * 0.00068));
       return {
-        x: Math.round(CANVAS_W * 0.5 + dx * 0.72 * persp * zoomMult),
-        y: Math.round(203 + (dy * 0.49 * yFactor - wz * 1.05 * persp) * zoomMult),
+        x: Math.round(CANVAS_W * 0.5 + dy * 1.12 * persp * zoomMult),
+        y: Math.round(230 - (dx * 0.56 * persp + wz * 1.05 * persp) * zoomMult),
         scale: persp * zoomMult
+      };
+    };
+
+    const screenToWorld = (sx: number, sy: number) => {
+      const zMode = cameraZoomRef.current;
+      const zoomMult = zMode === 'close' ? 1.15 : zMode === 'wide' ? 0.84 : 1.0;
+      let dx = (230 - sy) / (0.56 * zoomMult);
+      for (let iter = 0; iter < 4; iter++) {
+        const persp = Math.max(0.54, Math.min(1.36, 1 - dx * 0.00068));
+        dx = (230 - sy) / (0.56 * persp * zoomMult);
+      }
+      const persp = Math.max(0.54, Math.min(1.36, 1 - dx * 0.00068));
+      const dy = (sx - CANVAS_W * 0.5) / (1.12 * persp * zoomMult);
+      return {
+        wx: Math.max(-PITCH.halfW - 24, Math.min(PITCH.halfW + 24, g.camX + dx)),
+        wy: Math.max(-PITCH.halfH - 24, Math.min(PITCH.halfH + 24, g.camY + dy))
       };
     };
 
@@ -1606,6 +1793,220 @@ export const MatchCanvas: React.FC<Props> = ({
       else g.activeAway = best;
     };
 
+    const onCanvasPointerDown = (e: PointerEvent) => {
+      if (pausedRef.current) return;
+      if (g.state === 'PRE_MATCH') {
+        skipPreMatchRef.current = true;
+        return;
+      }
+      if (g.state === 'REPLAY') {
+        skipReplayRef.current = true;
+        return;
+      }
+      if (g.state !== 'PLAYING' && g.state !== 'SET_PIECE') return;
+      if (isOnlineGuest) return;
+      const pt = toCanvasCoords(e.clientX, e.clientY);
+      const hasBallAtStart =
+        (g.state === 'PLAYING' && g.ball.owner?.side === 'home') ||
+        (g.state === 'SET_PIECE' && g.setPiece.side === 'home');
+      g.pointerSwipe = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: pt.x,
+        startY: pt.y,
+        curX: pt.x,
+        curY: pt.y,
+        midX: pt.x,
+        midY: pt.y,
+        maxDist: 0,
+        hasBallAtStart,
+        steerSx: 0,
+        steerSy: 0
+      };
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic events without active pointer capture
+      }
+    };
+
+    const onCanvasPointerMove = (e: PointerEvent) => {
+      const ps = g.pointerSwipe;
+      if (!ps.active || ps.pointerId !== e.pointerId) return;
+      const pt = toCanvasCoords(e.clientX, e.clientY);
+      ps.curX = pt.x;
+      ps.curY = pt.y;
+      const dx = pt.x - ps.startX;
+      const dy = pt.y - ps.startY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > ps.maxDist) ps.maxDist = dist;
+
+      // Track midpoint deviation for curved WSC shot swipe
+      const chordLen = dist || 1;
+      const curMidX = (ps.startX + pt.x) * 0.5;
+      const curMidY = (ps.startY + pt.y) * 0.5;
+      const prevDev = Math.abs(
+        ((ps.midX - ps.startX) * -dy + (ps.midY - ps.startY) * dx) / chordLen
+      );
+      if (dist > 14) {
+        // Sample if current point forms a wider lateral bow or reset smoothly at start
+        if (ps.maxDist < 22) {
+          ps.midX = curMidX;
+          ps.midY = curMidY;
+        } else {
+          // Exponentially pull midX/midY toward points near the half-way progress
+          const progDist = Math.abs(dist - ps.maxDist * 0.52);
+          if (progDist < 22 || prevDev < 1) {
+            ps.midX = pt.x;
+            ps.midY = pt.y;
+          }
+        }
+      }
+
+      if (!ps.hasBallAtStart && dist > 8) {
+        const mag = Math.min(1, dist / 38);
+        ps.steerSx = (dx / dist) * mag;
+        ps.steerSy = (dy / dist) * mag;
+      } else {
+        ps.steerSx = 0;
+        ps.steerSy = 0;
+      }
+    };
+
+    const onCanvasPointerUp = (e: PointerEvent) => {
+      const ps = g.pointerSwipe;
+      if (!ps.active || ps.pointerId !== e.pointerId) return;
+      const pt = toCanvasCoords(e.clientX, e.clientY);
+      ps.curX = pt.x;
+      ps.curY = pt.y;
+      const dx = pt.x - ps.startX;
+      const dy = pt.y - ps.startY;
+      const dist = Math.hypot(dx, dy);
+      const maxD = Math.max(ps.maxDist, dist);
+      const hadBall = ps.hasBallAtStart;
+      const midX = ps.midX;
+
+      ps.active = false;
+      ps.pointerId = -1;
+      ps.steerSx = 0;
+      ps.steerSy = 0;
+
+      if (pausedRef.current) return;
+      if (g.state === 'SET_PIECE' && g.setPiece.side === 'home' && g.setPiece.taker) {
+        const taker = g.setPiece.taker;
+        const tapWorld = screenToWorld(pt.x, pt.y);
+        const chordMidX = (ps.startX + pt.x) * 0.5;
+        const curveBow = midX - chordMidX;
+        const aimY = Math.max(-0.98, Math.min(0.98, tapWorld.wy / PITCH.goalHalfW));
+        if (g.setPiece.kind === 'corner') {
+          g.state = 'PLAYING';
+          const tx = PITCH.halfW - 86;
+          const ty = Math.max(-68, Math.min(68, tapWorld.wy));
+          const cx = tx - g.ball.x;
+          const cy = ty - g.ball.y;
+          const cdist = Math.hypot(cx, cy) || 1;
+          const pwr = Math.max(0.45, Math.min(1, maxD / 115));
+          g.ball.prevTouchPlayer = taker;
+          g.ball.lastTouchPlayer = taker;
+          g.ball.lastTouchTeam = taker.side;
+          g.ball.owner = null;
+          g.ball.pickupCooldown = 0.2;
+          g.ball.vx = (cx / cdist) * (250 + pwr * 85);
+          g.ball.vy = (cy / cdist) * (250 + pwr * 85);
+          g.ball.vz = 155 + pwr * 45;
+          g.ball.curve = -Math.sign(g.ball.y || 1) * 55;
+          taker.action = 'kick';
+          taker.actionTimer = 0.24;
+          const targetBox = g.players
+            .filter((p) => !p.ejected && p.side === 'home' && p.slot !== 'GOL' && p !== taker)
+            .sort((a, b) => Math.hypot(a.x - tx, a.y - ty) - Math.hypot(b.x - tx, b.y - ty))[0];
+          if (targetBox && lockedIdx === undefined) g.activeHome = targetBox;
+          AudioFX.playKick(0.75);
+          return;
+        }
+        if (g.setPiece.kind === 'throw_in') {
+          g.state = 'PLAYING';
+          performPass(taker, tapWorld.wx - g.ball.x, tapWorld.wy - g.ball.y, maxD > 45 ? 'cross' : 'short');
+          return;
+        }
+        if (dy < -16 && maxD >= 22) {
+          g.state = 'PLAYING';
+          const pwr = Math.max(0.36, Math.min(1, (maxD - 12) / 115));
+          const curveAmt = Math.max(-220, Math.min(220, -curveBow * 4.4));
+          const compAim = Math.max(-0.98, Math.min(0.98, aimY + curveBow / 145));
+          if (g.setPiece.kind === 'penalty' && g.setPiece.gk) {
+            const diveSign = Math.random() < 0.42 ? -1 : Math.random() < 0.72 ? 1 : 0;
+            if (diveSign !== 0) {
+              g.setPiece.gk.action = 'dive';
+              g.setPiece.gk.actionTimer = 0.42;
+              g.setPiece.gk.diveDir = diveSign;
+            }
+          }
+          performShot(taker, pwr, compAim, false, g.setPiece.kind === 'free_kick' ? curveAmt : curveAmt * 0.4);
+          return;
+        }
+        if (g.setPiece.kind === 'free_kick' && maxD < 20) {
+          g.state = 'PLAYING';
+          performPass(taker, tapWorld.wx - g.ball.x, tapWorld.wy - g.ball.y, 'short');
+        }
+        return;
+      }
+
+      if (g.state !== 'PLAYING') return;
+
+      const p1 = g.activeHome;
+      const tapWorld = screenToWorld(pt.x, pt.y);
+
+      if (hadBall && p1 && g.ball.owner === p1) {
+        if (dy < -20 && maxD >= 24) {
+          // WSC Curved Swipe Shot toward Top Goal!
+          const pwr = Math.max(0.34, Math.min(1, (maxD - 14) / 115));
+          const chordMidX = (ps.startX + pt.x) * 0.5;
+          const curveBow = midX - chordMidX;
+          const baseAimY = Math.max(-0.98, Math.min(0.98, tapWorld.wy / PITCH.goalHalfW));
+          const compAimY = Math.max(-0.98, Math.min(0.98, baseAimY + curveBow / 150));
+          const curveAmt = Math.max(-220, Math.min(220, -curveBow * 4.2));
+          performShot(p1, pwr, compAimY, false, curveAmt);
+          if (isTraining) {
+            g.training.shotLive = true;
+            g.training.shotIdleTimer = 0;
+            g.training.volleyScored = false;
+          }
+        } else if (maxD < 22) {
+          // Tap on pitch or teammate -> Pass in tapped direction
+          const passKind = tapWorld.wx > p1.x + 85 ? 'through' : 'short';
+          performPass(p1, tapWorld.wx - p1.x, tapWorld.wy - p1.y, passKind);
+        } else {
+          // Lateral or downward swipe with ball -> Cross / Pass along swipe vector
+          const swipeKind = Math.abs(tapWorld.wy) > 95 && Math.abs(p1.y) > 95 ? 'cross' : 'through';
+          performPass(p1, tapWorld.wx - p1.x, tapWorld.wy - p1.y, swipeKind);
+        }
+      } else if (maxD < 18 && p1) {
+        const dBall = Math.hypot(p1.x - g.ball.x, p1.y - g.ball.y);
+        if (!g.ball.owner && g.ball.z > 5 && dBall < 56 && p1.slot !== 'GOL') {
+          performShot(p1, 0.94, Math.max(-0.85, Math.min(0.85, tapWorld.wy / PITCH.goalHalfW)), true);
+        } else if (g.ball.owner && g.ball.owner.side !== 'home' && dBall < 54) {
+          performTackle(p1);
+        } else {
+          switchClosest('home');
+        }
+      }
+    };
+
+    const onCanvasPointerCancel = (e: PointerEvent) => {
+      if (g.pointerSwipe.pointerId === e.pointerId) {
+        g.pointerSwipe.active = false;
+        g.pointerSwipe.pointerId = -1;
+        g.pointerSwipe.steerSx = 0;
+        g.pointerSwipe.steerSy = 0;
+      }
+    };
+
+    canvas.addEventListener('pointerdown', onCanvasPointerDown);
+    canvas.addEventListener('pointermove', onCanvasPointerMove);
+    canvas.addEventListener('pointerup', onCanvasPointerUp);
+    canvas.addEventListener('pointercancel', onCanvasPointerCancel);
+
     const callFoul = (offender: PlayerEntity, victim: PlayerEntity, fromBehind: boolean) => {
       if (isTraining) return;
       const foulSide = offender.side === 'home' ? 'away' : 'home';
@@ -1757,6 +2158,10 @@ export const MatchCanvas: React.FC<Props> = ({
         return;
       }
 
+      if (isHighlights && g.highlightActive) {
+        g.highlightActive.resolved = true;
+      }
+
       const cel = GOAL_CELEBRATIONS[Math.floor(Math.random() * GOAL_CELEBRATIONS.length)];
       g.state = 'GOAL_CELEBRATION';
       g.stateTimer = 2.05;
@@ -1862,6 +2267,280 @@ export const MatchCanvas: React.FC<Props> = ({
       announce(`${label} para ${side === 'home' ? config.homeTeam.name : config.awayTeam.name}.`);
     };
 
+    const endHighlightToSim = (title: string, subtitle: string, icon = '⚡', side: 'home' | 'away' | 'neutral' = 'neutral') => {
+      if (!isHighlights || !g.highlightActive) return;
+      g.highlightActive = null;
+      g.p1Charging = false;
+      g.p1Power = 0;
+      g.pointerSwipe.active = false;
+      g.pointerSwipe.steerSx = 0;
+      g.pointerSwipe.steerSy = 0;
+      g.sim.bannerTitle = title;
+      g.sim.bannerSub = subtitle;
+      g.sim.bannerIsDefense = false;
+      g.sim.bannerTtl = 1.6;
+      pushSimEvent(g.sim.minute, icon, `${title}${subtitle ? ` · ${subtitle}` : ''}`, side);
+      g.state = 'SIMULATING';
+    };
+
+    const startHighlightMoment = (kind: HighlightKind) => {
+      g.p1Charging = false;
+      g.p1Power = 0;
+      g.p1Buffer = null;
+      g.pointerSwipe.active = false;
+      g.pointerSwipe.steerSx = 0;
+      g.pointerSwipe.steerSy = 0;
+      g.replayBuffer = [];
+
+      for (const pl of g.players) {
+        if (pl.ejected) continue;
+        pl.vx = 0;
+        pl.vy = 0;
+        pl.stunTimer = 0;
+        pl.tackleCooldown = 0;
+        pl.aiPassCooldown = 0.28;
+        pl.action = 'idle';
+        pl.actionTimer = 0;
+        pl.offsideFlagged = false;
+        pl.stamina = Math.max(68, pl.stamina);
+      }
+
+      const isDefense = kind === 'defend_danger';
+      g.highlightActive = {
+        kind,
+        timer: 0,
+        maxTimer: isDefense ? 13.5 : 16.0,
+        loseBallTimer: 0,
+        gkHoldTimer: 0,
+        isDefense,
+        resolved: false
+      };
+
+      const homePlayers = g.players.filter((p) => !p.ejected && p.side === 'home');
+      const awayPlayers = g.players.filter((p) => !p.ejected && p.side === 'away');
+      const homeGK = homePlayers.find((p) => p.slot === 'GOL');
+      const awayGK = awayPlayers.find((p) => p.slot === 'GOL');
+      const homeField = homePlayers.filter((p) => p.slot !== 'GOL');
+      const awayField = awayPlayers.filter((p) => p.slot !== 'GOL');
+      const lockedStar =
+        lockedIdx !== undefined ? homePlayers.find((p) => p.slotIdx === lockedIdx && p.slot !== 'GOL') || null : null;
+
+      if (kind === 'free_kick') {
+        const fx = 265 + Math.random() * 58;
+        const fy = (Math.random() - 0.5) * 125;
+        setupSetPiece('free_kick', 'home', fx, fy);
+        g.sim.bannerTitle = 'FALTA PERIGOSA!';
+        g.sim.bannerSub = 'Mire no ângulo ou deslize para bater com curva!';
+        g.sim.bannerIsDefense = false;
+        g.sim.bannerTtl = 2.0;
+        g.camX = Math.max(-330, Math.min(300, g.ball.x - 10));
+        g.camY = Math.max(-110, Math.min(110, g.ball.y * 0.45));
+        return;
+      }
+
+      if (kind === 'corner') {
+        const sideY = Math.random() < 0.5 ? 1 : -1;
+        setupSetPiece('corner', 'home', PITCH.halfW - 10, sideY * (PITCH.halfH - 10));
+        g.sim.bannerTitle = 'ESCANTEIO A FAVOR!';
+        g.sim.bannerSub = 'Cruze na área (L) ou arraste para cruzar!';
+        g.sim.bannerIsDefense = false;
+        g.sim.bannerTtl = 2.0;
+        g.camX = Math.max(-330, Math.min(300, PITCH.halfW - 185));
+        g.camY = Math.max(-110, Math.min(110, sideY * 55));
+        return;
+      }
+
+      if (kind === 'penalty') {
+        setupSetPiece('penalty', 'home', PITCH.halfW - 82, 0);
+        g.sim.bannerTitle = 'PÊNALTI!';
+        g.sim.bannerSub = 'Escolha o canto (A/D) ou deslize direto pro gol!';
+        g.sim.bannerIsDefense = false;
+        g.sim.bannerTtl = 2.0;
+        g.camX = Math.max(-330, Math.min(300, PITCH.halfW - 180));
+        g.camY = 0;
+        return;
+      }
+
+      if (homeGK) {
+        homeGK.x = -PITCH.halfW + 16;
+        homeGK.y = 0;
+        homeGK.dirX = 1;
+        homeGK.dirY = 0;
+      }
+      if (awayGK) {
+        awayGK.x = PITCH.halfW - 16;
+        awayGK.y = 0;
+        awayGK.dirX = -1;
+        awayGK.dirY = 0;
+      }
+
+      if (isDefense) {
+        const atkSideY = (Math.random() - 0.5) * 110;
+        const carrier = awayField[awayField.length - 1] || awayField[0];
+        const sup1 = awayField[1] || awayField[0];
+        const sup2 = awayField[2] || awayField[0];
+        if (carrier) {
+          carrier.x = -128;
+          carrier.y = atkSideY;
+          carrier.dirX = -1;
+          carrier.dirY = 0;
+        }
+        if (sup1 && sup1 !== carrier) {
+          sup1.x = -168;
+          sup1.y = atkSideY >= 0 ? -78 : 78;
+          sup1.dirX = -1;
+        }
+        if (sup2 && sup2 !== carrier) {
+          sup2.x = -95;
+          sup2.y = -atkSideY * 0.6;
+          sup2.dirX = -1;
+        }
+        awayField.forEach((p, idx) => {
+          if (p !== carrier && p !== sup1 && p !== sup2) {
+            p.x = 60 + idx * 35;
+            p.y = (idx - 1) * 70;
+          }
+        });
+
+        const defender = lockedStar || homeField.find((p) => p.slot === 'ZAG') || homeField[0];
+        if (defender) {
+          defender.x = -238;
+          defender.y = atkSideY * 0.45;
+          defender.dirX = 1;
+          defender.dirY = 0;
+          g.activeHome = defender;
+        }
+        let placed = 0;
+        for (const hp of homeField) {
+          if (hp === defender) continue;
+          hp.x = -275 + placed * 55;
+          hp.y = placed % 2 === 0 ? -82 : 82;
+          hp.dirX = -1;
+          placed++;
+        }
+
+        if (carrier) {
+          g.ball.owner = carrier;
+          g.ball.lastTouchTeam = 'away';
+          g.ball.lastTouchPlayer = carrier;
+          g.ball.x = carrier.x - 10;
+          g.ball.y = carrier.y;
+          g.ball.z = 0;
+          g.ball.vx = 0;
+          g.ball.vy = 0;
+          g.ball.vz = 0;
+        }
+        g.sim.bannerTitle = 'PERIGO NA DEFESA!';
+        g.sim.bannerSub = `${config.awayTeam.abbr} no ataque · Desarme (C / Bote) e afaste!`;
+        g.sim.bannerIsDefense = true;
+        g.sim.bannerTtl = 2.1;
+        g.camX = Math.max(-330, Math.min(300, g.ball.x - 15));
+        g.camY = Math.max(-110, Math.min(110, g.ball.y * 0.4));
+        g.state = 'PLAYING';
+        AudioFX.playWhistle('kickoff');
+        announce(`ATENÇÃO! Contra-ataque perigoso do ${config.awayTeam.name}!`, true);
+        return;
+      }
+
+      // Attacking Highlight Scenarios ('attack_build' | 'counter_attack' | 'wing_cross')
+      const baseX = kind === 'wing_cross' ? 285 : kind === 'counter_attack' ? 95 : 175;
+      const flankSign = Math.random() < 0.5 ? 1 : -1;
+      const startY = kind === 'wing_cross' ? flankSign * 172 : (Math.random() - 0.5) * 95;
+      const carrier =
+        lockedStar ||
+        (kind === 'wing_cross'
+          ? homeField.find((p) => p.slot === 'MEI1' || p.slot === 'MEI2')
+          : homeField.find((p) => p.slot === 'ATA')) ||
+        homeField[homeField.length - 1] ||
+        homeField[0];
+
+      if (carrier) {
+        carrier.x = baseX;
+        carrier.y = startY;
+        carrier.dirX = 1;
+        carrier.dirY = 0;
+        g.activeHome = carrier;
+        g.ball.owner = carrier;
+        g.ball.lastTouchTeam = 'home';
+        g.ball.lastTouchPlayer = carrier;
+        g.ball.x = carrier.x + 10;
+        g.ball.y = carrier.y;
+        g.ball.z = 0;
+        g.ball.vx = 0;
+        g.ball.vy = 0;
+        g.ball.vz = 0;
+      }
+
+      const atkOffsets =
+        kind === 'wing_cross'
+          ? [
+              { x: 355, y: -flankSign * 18 },
+              { x: 332, y: flankSign * 34 },
+              { x: 245, y: 0 },
+              { x: 145, y: -flankSign * 50 }
+            ]
+          : kind === 'counter_attack'
+          ? [
+              { x: baseX + 34, y: startY > 0 ? -74 : 74 },
+              { x: baseX - 18, y: startY > 0 ? -25 : 25 },
+              { x: baseX - 75, y: 55 },
+              { x: -110, y: 0 }
+            ]
+          : [
+              { x: baseX + 58, y: startY > 0 ? -78 : 78 },
+              { x: baseX + 12, y: startY > 0 ? -95 : 95 },
+              { x: baseX - 55, y: 0 },
+              { x: -95, y: 0 }
+            ];
+
+      let hIdx = 0;
+      for (const hp of homeField) {
+        if (hp === carrier) continue;
+        const spot = atkOffsets[hIdx % atkOffsets.length];
+        hp.x = Math.min(PITCH.halfW - 55, spot.x);
+        hp.y = Math.max(-PITCH.halfH + 28, Math.min(PITCH.halfH - 28, spot.y));
+        hp.dirX = 1;
+        hIdx++;
+      }
+
+      const defSpots =
+        kind === 'counter_attack'
+          ? [
+              { x: 255, y: -38 },
+              { x: 292, y: 42 },
+              { x: 120, y: 62 },
+              { x: 95, y: -62 }
+            ]
+          : [
+              { x: 342, y: -46 },
+              { x: 355, y: 48 },
+              { x: 255, y: -15 },
+              { x: 215, y: 82 }
+            ];
+
+      awayField.forEach((ap, idx) => {
+        const sp = defSpots[idx % defSpots.length];
+        ap.x = sp.x;
+        ap.y = sp.y;
+        ap.dirX = -1;
+      });
+
+      g.sim.bannerTitle =
+        kind === 'wing_cross'
+          ? 'JOGADA PELA PONTA!'
+          : kind === 'counter_attack'
+          ? 'CONTRA-ATAQUE!'
+          : 'CHANCE DE GOL!';
+      g.sim.bannerSub = 'Toque p/ passar · Arraste p/ cima p/ chutar com curva!';
+      g.sim.bannerIsDefense = false;
+      g.sim.bannerTtl = 2.1;
+      g.camX = Math.max(-330, Math.min(300, g.ball.x - 15));
+      g.camY = Math.max(-110, Math.min(110, g.ball.y * 0.4));
+      g.state = 'PLAYING';
+      AudioFX.playWhistle('kickoff');
+      announce(`MOMENTO DECISIVO! ${config.homeTeam.name} chega com perigo ao ataque!`, true);
+    };
+
     const checkGoalsAndBounds = () => {
       const b = g.ball;
       for (const sideSign of [-1, 1]) {
@@ -1914,6 +2593,8 @@ export const MatchCanvas: React.FC<Props> = ({
           b.y = (b.y > 0 ? 1 : -1) * (PITCH.halfH - 10);
           b.vy = -b.vy * 0.55;
           b.vx *= 0.78;
+        } else if (isHighlights && g.highlightActive) {
+          endHighlightToSim('Bola saiu pela lateral', 'Encerrado o lance', '↩️', 'neutral');
         } else {
           setupSetPiece('throw_in', b.lastTouchTeam === 'home' ? 'away' : 'home', cx, cy);
         }
@@ -1941,6 +2622,13 @@ export const MatchCanvas: React.FC<Props> = ({
         const defending = onRight ? 'away' : 'home';
         if (b.lastTouchTeam === defending) {
           const attacking = defending === 'home' ? 'away' : 'home';
+          if (isHighlights && g.highlightActive && attacking === 'away') {
+            endHighlightToSim('Perigo afastado!', 'Escanteio defensivo neutralizado', '🛡️', 'home');
+            return;
+          }
+          if (isHighlights && g.highlightActive) {
+            g.highlightActive.timer = Math.max(0, g.highlightActive.timer - 4);
+          }
           setupSetPiece(
             'corner',
             attacking,
@@ -1948,34 +2636,44 @@ export const MatchCanvas: React.FC<Props> = ({
             (b.y >= 0 ? 1 : -1) * (PITCH.halfH - 10)
           );
         } else {
+          if (isHighlights && g.highlightActive) {
+            endHighlightToSim(
+              g.highlightActive.isDefense ? 'Finalização para fora!' : 'Chute foi para fora!',
+              'Tiro de meta',
+              g.highlightActive.isDefense ? '🧤' : '❌',
+              g.highlightActive.isDefense ? 'home' : 'neutral'
+            );
+            return;
+          }
           quickSetPiece(defending, (onRight ? 1 : -1) * (PITCH.halfW - 42), 0, 'TIRO DE META');
         }
       }
     };
 
+    // Rotate screen directional input into Forward-Goal world space (+X = screen UP toward opponent goal, +Y = screen RIGHT)
     const getP1Move = () => {
-      let ix = touchInputRef.current.ix;
-      let iy = touchInputRef.current.iy;
-      if (keysHeld.has('KeyA') || (!isTwoPlayer && keysHeld.has('ArrowLeft'))) ix -= 1;
-      if (keysHeld.has('KeyD') || (!isTwoPlayer && keysHeld.has('ArrowRight'))) ix += 1;
-      if (keysHeld.has('KeyW') || (!isTwoPlayer && keysHeld.has('ArrowUp'))) iy -= 1;
-      if (keysHeld.has('KeyS') || (!isTwoPlayer && keysHeld.has('ArrowDown'))) iy += 1;
-      const mag = Math.hypot(ix, iy);
+      let sx = touchInputRef.current.ix + g.pointerSwipe.steerSx;
+      let sy = touchInputRef.current.iy + g.pointerSwipe.steerSy;
+      if (keysHeld.has('KeyA') || (!isTwoPlayer && keysHeld.has('ArrowLeft'))) sx -= 1;
+      if (keysHeld.has('KeyD') || (!isTwoPlayer && keysHeld.has('ArrowRight'))) sx += 1;
+      if (keysHeld.has('KeyW') || (!isTwoPlayer && keysHeld.has('ArrowUp'))) sy -= 1;
+      if (keysHeld.has('KeyS') || (!isTwoPlayer && keysHeld.has('ArrowDown'))) sy += 1;
+      const mag = Math.hypot(sx, sy);
       if (mag > 1) {
-        ix /= mag;
-        iy /= mag;
+        sx /= mag;
+        sy /= mag;
       }
-      return { ix, iy };
+      return { ix: -sy, iy: sx };
     };
 
     const getP2Move = () => {
-      let ix = 0;
-      let iy = 0;
-      if (keysHeld.has('ArrowLeft')) ix -= 1;
-      if (keysHeld.has('ArrowRight')) ix += 1;
-      if (keysHeld.has('ArrowUp')) iy -= 1;
-      if (keysHeld.has('ArrowDown')) iy += 1;
-      return { ix, iy };
+      let sx = 0;
+      let sy = 0;
+      if (keysHeld.has('ArrowLeft')) sx -= 1;
+      if (keysHeld.has('ArrowRight')) sx += 1;
+      if (keysHeld.has('ArrowUp')) sy -= 1;
+      if (keysHeld.has('ArrowDown')) sy += 1;
+      return { ix: -sy, iy: sx };
     };
 
     const pickBotPassOption = (pl: PlayerEntity) => {
@@ -2414,6 +3112,109 @@ export const MatchCanvas: React.FC<Props> = ({
         return;
       }
 
+      if (g.sim.bannerTtl > 0) {
+        g.sim.bannerTtl = Math.max(0, g.sim.bannerTtl - dt);
+      }
+
+      if (g.state === 'SIMULATING') {
+        g.camX += (0 - g.camX) * Math.min(1, dt * 3);
+        g.camY += (0 - g.camY) * Math.min(1, dt * 3);
+
+        if (simHalftimeResumeRef.current) {
+          simHalftimeResumeRef.current = false;
+          g.sim.halftimeDone = true;
+          for (const pl of g.players) {
+            if (!pl.ejected) pl.stamina = Math.min(100, pl.stamina + 20);
+          }
+          pushSimEvent(45, '⏱️', 'Começa o 2º tempo!', 'neutral');
+          AudioFX.playWhistle('kickoff');
+        }
+
+        const atHalftimePause = g.sim.minute >= 45 && !g.sim.halftimeDone && !simFastForwardRef.current;
+        if (atHalftimePause) {
+          return;
+        }
+
+        const simRate = simFastForwardRef.current ? 30 : simSpeedRef.current === 2 ? 7.5 : 3.8;
+        g.sim.minute = Math.min(90, g.sim.minute + dt * simRate);
+        g.elapsed = (g.sim.minute / 90) * matchDuration;
+        if (Math.random() < 0.08) {
+          g.sim.momentum = Math.max(25, Math.min(78, g.sim.momentum + (Math.random() - 0.48) * 3));
+        }
+
+        // Ambient possession & stats ticking during simulation
+        const homeShare = g.sim.momentum / 100;
+        g.homePossTime += dt * homeShare;
+        g.awayPossTime += dt * (1 - homeShare);
+
+        if (g.sim.minute >= 45 && !g.sim.halftimeDone && simFastForwardRef.current) {
+          g.sim.halftimeDone = true;
+          pushSimEvent(45, '⏸️', `Intervalo: ${config.homeTeam.abbr} ${g.homeScore} x ${g.awayScore} ${config.awayTeam.abbr}`, 'neutral');
+        }
+
+        if (!simFastForwardRef.current && g.sim.minute >= g.sim.nextAmbientAt && g.sim.minute < 89) {
+          g.sim.nextAmbientAt = g.sim.minute + 7 + Math.random() * 6;
+          const roll = Math.random();
+          if (roll < 0.28) {
+            const side = Math.random() < homeShare ? 'home' : 'away';
+            const tm = side === 'home' ? config.homeTeam : config.awayTeam;
+            const shooter = tm.players[4] || tm.players[3] || tm.players[1];
+            if (side === 'home') g.homeShots++;
+            else g.awayShots++;
+            pushSimEvent(g.sim.minute, '🧤', `Boa defesa do goleiro após chute de ${shooter?.name || tm.abbr}!`, side);
+          } else if (roll < 0.44) {
+            const side = Math.random() < 0.5 ? 'home' : 'away';
+            const tm = side === 'home' ? config.homeTeam : config.awayTeam;
+            const carded = tm.players[1] || tm.players[2];
+            pushSimEvent(g.sim.minute, '🟨', `Cartão amarelo para ${carded?.name || tm.abbr} (${tm.abbr})`, side);
+          } else {
+            const leadingTeam = homeShare >= 0.5 ? config.homeTeam.name : config.awayTeam.name;
+            pushSimEvent(g.sim.minute, '📊', `${leadingTeam} pressiona e troca passes no meio-campo.`, 'neutral');
+          }
+        }
+
+        // Check scheduled Key Moment trigger!
+        const nextMoment = g.sim.schedule.find((m) => !m.triggered && g.sim.minute >= m.minute);
+        if (nextMoment) {
+          nextMoment.triggered = true;
+          if (simFastForwardRef.current) {
+            // Fast-resolve highlight probabilistically
+            if (nextMoment.kind === 'defend_danger') {
+              g.awayShots++;
+              const concedeChance = Math.max(0.14, Math.min(0.45, 0.25 + (config.awayTeam.ovr - config.homeTeam.ovr) * 0.01));
+              if (Math.random() < concedeChance) {
+                g.awayScore++;
+                const scorer = config.awayTeam.players[4] || config.awayTeam.players[3];
+                pushSimEvent(g.sim.minute, '⚽', `GOL do ${config.awayTeam.abbr}! ${scorer?.name || ''}`, 'away');
+              } else {
+                pushSimEvent(g.sim.minute, '🛡️', `${config.homeTeam.abbr} segura a pressão na defesa!`, 'home');
+              }
+            } else {
+              g.homeShots++;
+              const goalChance =
+                (nextMoment.kind === 'penalty' ? 0.75 : 0.34) + (config.homeTeam.ovr - config.awayTeam.ovr) * 0.012;
+              if (Math.random() < Math.max(0.18, Math.min(0.82, goalChance))) {
+                g.homeScore++;
+                const scorer = config.homeTeam.players[4] || config.homeTeam.players[3];
+                if (lockedIdx === undefined || lockedIdx === 4) g.userGoals++;
+                pushSimEvent(g.sim.minute, '⚽', `GOOOOL do ${config.homeTeam.abbr}! ${scorer?.name || ''}`, 'home');
+              } else {
+                pushSimEvent(g.sim.minute, '🧤', `Chance clara do ${config.homeTeam.abbr} defendida!`, 'home');
+              }
+            }
+          } else {
+            startHighlightMoment(nextMoment.kind);
+            return;
+          }
+        }
+
+        if (g.sim.minute >= 90) {
+          pushSimEvent(90, '🏁', `Fim de jogo! ${config.homeTeam.abbr} ${g.homeScore} x ${g.awayScore} ${config.awayTeam.abbr}`, 'neutral');
+          finishGameNow();
+        }
+        return;
+      }
+
       if (g.state === 'PRE_MATCH') {
         g.preMatchTimer -= dt;
         if (skipPreMatchRef.current || touchInputRef.current.anyActionJust || g.preMatchTimer <= 0) {
@@ -2458,8 +3259,8 @@ export const MatchCanvas: React.FC<Props> = ({
         const sp = g.setPiece;
         const taker = sp.taker;
         const atkDir = sp.side === 'home' ? 1 : -1;
-        g.camX += (Math.max(-225, Math.min(225, g.ball.x + atkDir * 65)) - g.camX) * Math.min(1, dt * 5);
-        g.camY += (Math.max(-95, Math.min(95, g.ball.y * 0.55)) - g.camY) * Math.min(1, dt * 5);
+        g.camX += (Math.max(-330, Math.min(300, g.ball.x - atkDir * 55)) - g.camX) * Math.min(1, dt * 5);
+        g.camY += (Math.max(-110, Math.min(110, g.ball.y * 0.45)) - g.camY) * Math.min(1, dt * 5);
 
         const isHomeHuman = sp.side === 'home' && (lockedIdx === undefined || taker === g.activeHome);
         const isAwayHuman = sp.side === 'away' && hasHumanAway;
@@ -2513,9 +3314,10 @@ export const MatchCanvas: React.FC<Props> = ({
             remoteGuestInput.switchJust = false;
           }
 
+          // Left/Right aims across the forward goal mouth; Up/Down adjusts curve/loft
           sp.aimY = Math.max(-1, Math.min(1, sp.aimY + mv.iy * dt * 1.45));
           if (sp.kind !== 'penalty') {
-            sp.curve = Math.max(-1, Math.min(1, sp.curve + mv.ix * dt * 1.45));
+            sp.curve = Math.max(-1, Math.min(1, sp.curve + mv.ix * dt * 1.25));
           }
 
           const switchToReceiverInBox = (tx: number, ty: number) => {
@@ -2742,6 +3544,14 @@ export const MatchCanvas: React.FC<Props> = ({
             g.replayAcc = 0;
             setIsReplay(true);
             announce('Veja o replay em câmera lenta!');
+          } else if (isHighlights && g.highlightActive) {
+            const team = g.lastGoalTeam === 'home' ? config.homeTeam : config.awayTeam;
+            endHighlightToSim(
+              `GOOOOL! ${g.lastScorer?.data.name || team.abbr}`,
+              `${config.homeTeam.abbr} ${g.homeScore} x ${g.awayScore} ${config.awayTeam.abbr}`,
+              '⚽',
+              g.lastGoalTeam
+            );
           } else {
             resetPositions(g.lastGoalTeam === 'home' ? 'away' : 'home');
             g.state = 'PLAYING';
@@ -2761,9 +3571,19 @@ export const MatchCanvas: React.FC<Props> = ({
           setIsReplay(false);
           skipReplayRef.current = false;
           g.replayBuffer = [];
-          resetPositions(g.lastGoalTeam === 'home' ? 'away' : 'home');
-          g.state = 'PLAYING';
-          AudioFX.playWhistle('kickoff');
+          if (isHighlights && g.highlightActive) {
+            const team = g.lastGoalTeam === 'home' ? config.homeTeam : config.awayTeam;
+            endHighlightToSim(
+              `GOOOOL! ${g.lastScorer?.data.name || team.abbr}`,
+              `${config.homeTeam.abbr} ${g.homeScore} x ${g.awayScore} ${config.awayTeam.abbr}`,
+              '⚽',
+              g.lastGoalTeam
+            );
+          } else {
+            resetPositions(g.lastGoalTeam === 'home' ? 'away' : 'home');
+            g.state = 'PLAYING';
+            AudioFX.playWhistle('kickoff');
+          }
         }
         return;
       }
@@ -2777,7 +3597,60 @@ export const MatchCanvas: React.FC<Props> = ({
         return;
       }
 
-      if (!isTraining) {
+      if (isHighlights && g.highlightActive) {
+        const hl = g.highlightActive;
+        hl.timer += dt;
+        if (!hl.isDefense) {
+          if (g.ball.owner?.side === 'away') {
+            if (g.ball.owner.slot === 'GOL') {
+              hl.gkHoldTimer += dt;
+              if (hl.gkHoldTimer > 0.72) {
+                endHighlightToSim('Defesa do goleiro!', `${g.ball.owner.data.name} encaixa a bola`, '🧤', 'away');
+                return;
+              }
+            } else if (g.ball.x < 45) {
+              hl.loseBallTimer += dt;
+              if (hl.loseBallTimer > 0.55) {
+                endHighlightToSim('Zaga afastou o perigo', `${config.awayTeam.abbr} recupera a posse`, '🛡️', 'away');
+                return;
+              }
+            }
+          } else {
+            hl.loseBallTimer = 0;
+            hl.gkHoldTimer = 0;
+          }
+          if (hl.timer >= hl.maxTimer && !(g.ball.vx > 140 && g.ball.x > 260)) {
+            endHighlightToSim('Chance encerrada', 'Defesa adversária fecha os espaços', '⏱️', 'neutral');
+            return;
+          }
+        } else {
+          if (g.ball.owner?.side === 'home') {
+            if (g.ball.owner.slot === 'GOL') {
+              hl.gkHoldTimer += dt;
+              if (hl.gkHoldTimer > 0.65) {
+                endHighlightToSim('DEFESAÇA DO GOLEIRO!', `${g.ball.owner.data.name} salva o time`, '🧤', 'home');
+                return;
+              }
+            } else if (g.ball.x > -85) {
+              hl.loseBallTimer += dt;
+              if (hl.loseBallTimer > 0.45) {
+                endHighlightToSim('Perigo afastado!', 'Corte perfeito da defesa', '🛡️', 'home');
+                return;
+              }
+            }
+          } else if (!g.ball.owner && g.ball.x > 20) {
+            endHighlightToSim('Bola afastada!', 'Defesa alivia o perigo', '🛡️', 'home');
+            return;
+          } else {
+            hl.loseBallTimer = 0;
+            hl.gkHoldTimer = 0;
+          }
+          if (hl.timer >= hl.maxTimer) {
+            endHighlightToSim('Pressão contida!', 'Ataque adversário neutralizado', '🛡️', 'home');
+            return;
+          }
+        }
+      } else if (!isTraining) {
         g.elapsed += dt;
         if (!g.halftimeDone && g.elapsed >= matchDuration * 0.5 && g.state === 'PLAYING') {
           g.halftimeDone = true;
@@ -3529,12 +4402,13 @@ export const MatchCanvas: React.FC<Props> = ({
         checkGoalsAndBounds();
       }
 
-      const lookAhead = b.owner ? (b.owner.side === 'home' ? 50 : -50) : b.vx * 0.16;
+      // Forward-Goal Camera: frame the play so the goal ahead and stadium stands stay in clear view
+      const lookAhead = b.owner ? (b.owner.side === 'home' ? 32 : -22) : b.vx * 0.14;
       const lockedUser = lockedIdx !== undefined ? g.activeHome : null;
-      const focusX = lockedUser ? lockedUser.x * 0.55 + b.x * 0.45 : b.x + lookAhead;
-      const focusY = lockedUser ? lockedUser.y * 0.55 + b.y * 0.45 : b.y * 0.58;
-      const targetCamX = Math.max(-225, Math.min(225, Number.isFinite(focusX) ? focusX : 0));
-      const targetCamY = Math.max(-95, Math.min(95, Number.isFinite(focusY) ? focusY : 0));
+      const focusX = lockedUser ? lockedUser.x * 0.55 + b.x * 0.45 + 12 : b.x + lookAhead + (b.x > 80 ? 18 : -8);
+      const focusY = lockedUser ? lockedUser.y * 0.55 + b.y * 0.45 : b.y * 0.5;
+      const targetCamX = Math.max(-295, Math.min(340, Number.isFinite(focusX) ? focusX : 0));
+      const targetCamY = Math.max(-110, Math.min(110, Number.isFinite(focusY) ? focusY : 0));
       g.camX += (targetCamX - g.camX) * Math.min(1, dt * 7.2);
       g.camY += (targetCamY - g.camY) * Math.min(1, dt * 7.2);
       if (!Number.isFinite(g.camX)) g.camX = 0;
@@ -3694,27 +4568,27 @@ export const MatchCanvas: React.FC<Props> = ({
         const x1 = x0 + stripeW;
         drawProjectedPoly(
           [
-            [x0, -PITCH.halfH - 50],
-            [x1, -PITCH.halfH - 50],
-            [x1, PITCH.halfH + 65],
-            [x0, PITCH.halfH + 65]
+            [x0, -PITCH.halfH - 60],
+            [x1, -PITCH.halfH - 60],
+            [x1, PITCH.halfH + 60],
+            [x0, PITCH.halfH + 60]
           ],
           i % 2 === 0 ? turfA : turfB
         );
         // Subtle 16-bit checkerboard dither stitches along stripe seam
         if (i > 0) {
-          for (let dy = -PITCH.halfH - 40; dy < PITCH.halfH + 55; dy += 16) {
+          for (let dy = -PITCH.halfH - 40; dy < PITCH.halfH + 45; dy += 22) {
             const dp = worldToScreen(x0, dy, 0, camOverride);
-            if (dp.x >= -2 && dp.x <= CANVAS_W + 2 && dp.y >= 110 && dp.y <= CANVAS_H) {
+            if (dp.x >= -2 && dp.x <= CANVAS_W + 2 && dp.y >= 64 && dp.y <= CANVAS_H) {
               ctx.fillStyle = i % 2 === 0 ? turfB : turfA;
-              ctx.fillRect(dp.x - 1, dp.y, 1, 2);
-              ctx.fillRect(dp.x, dp.y + 4, 1, 2);
+              ctx.fillRect(dp.x - 1, dp.y, 2, 1);
+              ctx.fillRect(dp.x + 4, dp.y + 1, 2, 1);
             }
           }
         }
       }
 
-      // Subtle Worn Goalmouth & Kickoff Turf Pixel Texture
+      // Subtle Worn Goalmouth Turf Pixel Texture
       [-1, 1].forEach((sSign) => {
         drawProjectedPoly(
           [
@@ -3732,93 +4606,105 @@ export const MatchCanvas: React.FC<Props> = ({
         ctx.save();
         drawProjectedPoly(
           [
-            [-PITCH.halfW - 60, -PITCH.halfH - 50],
-            [PITCH.halfW + 60, -PITCH.halfH - 50],
-            [PITCH.halfW + 60, PITCH.halfH + 65],
-            [-PITCH.halfW - 60, PITCH.halfH + 65]
+            [-PITCH.halfW - 60, -PITCH.halfH - 60],
+            [PITCH.halfW + 60, -PITCH.halfH - 60],
+            [PITCH.halfW + 60, PITCH.halfH + 60],
+            [-PITCH.halfW - 60, PITCH.halfH + 60]
           ],
           turfPattern
         );
         ctx.restore();
       }
 
-      // === 16-BIT TIERED PIXEL STADIUM STANDS & FLOODLIGHTS ===
-      // Upper Roof Canopy & Deep Stand Backplate
+      // === 16-BIT TIERED PIXEL STADIUM STANDS BEHIND TOP GOAL (+X) & SIDES (±Y) ===
+      // Upper Roof Canopy & Deep Stand Backplate behind Top Goal
       drawProjectedPoly(
         [
-          [-PITCH.halfW - 190, -PITCH.halfH - 230],
-          [PITCH.halfW + 190, -PITCH.halfH - 230],
-          [PITCH.halfW + 190, -PITCH.halfH - 132],
-          [-PITCH.halfW - 190, -PITCH.halfH - 132]
+          [PITCH.halfW + 138, -PITCH.halfH - 220],
+          [PITCH.halfW + 275, -PITCH.halfH - 220],
+          [PITCH.halfW + 275, PITCH.halfH + 220],
+          [PITCH.halfW + 138, PITCH.halfH + 220]
         ],
         weather === 'night' ? '#090f1d' : '#162235'
       );
-      // Lower Concrete Bleacher Tier
+      // Lower Concrete Bleacher Tier behind Top Goal
       drawProjectedPoly(
         [
-          [-PITCH.halfW - 190, -PITCH.halfH - 132],
-          [PITCH.halfW + 190, -PITCH.halfH - 132],
-          [PITCH.halfW + 190, -PITCH.halfH - 44],
-          [-PITCH.halfW - 190, -PITCH.halfH - 44]
+          [PITCH.halfW + 46, -PITCH.halfH - 220],
+          [PITCH.halfW + 138, -PITCH.halfH - 220],
+          [PITCH.halfW + 138, PITCH.halfH + 220],
+          [PITCH.halfW + 46, PITCH.halfH + 220]
         ],
         weather === 'night' ? '#131d2f' : '#223047'
       );
+      // Left & Right Side Bleachers flanking touchlines
+      [-1, 1].forEach((sideY) => {
+        drawProjectedPoly(
+          [
+            [-PITCH.halfW - 60, (PITCH.halfH + 46) * sideY],
+            [PITCH.halfW + 140, (PITCH.halfH + 46) * sideY],
+            [PITCH.halfW + 140, (PITCH.halfH + 170) * sideY],
+            [-PITCH.halfW - 60, (PITCH.halfH + 170) * sideY]
+          ],
+          weather === 'night' ? '#111a2b' : '#1d2b40'
+        );
+      });
 
-      // Stepped Concrete Bleacher Rows (Pixel Horizontal Terrace Lines)
-      for (let tierY = -PITCH.halfH - 54; tierY >= -PITCH.halfH - 196; tierY -= 22) {
+      // Stepped Concrete Bleacher Rows behind Top Goal
+      for (let tierX = PITCH.halfW + 56; tierX <= PITCH.halfW + 225; tierX += 24) {
         drawProjectedLine(
-          -PITCH.halfW - 180,
-          tierY,
+          tierX,
+          -PITCH.halfH - 210,
           0,
-          PITCH.halfW + 180,
-          tierY,
+          tierX,
+          PITCH.halfH + 210,
           0,
-          tierY < -PITCH.halfH - 125 ? '#1e293b' : '#334155',
+          tierX > PITCH.halfW + 132 ? '#1e293b' : '#334155',
           1
         );
       }
 
-      // Yellow Pixel Stairways Dividing Stadium Sections
-      [-360, -180, 0, 180, 360].forEach((aisleX) => {
+      // Yellow Pixel Stairways Dividing Top Stand Sections
+      [-260, -130, 0, 130, 260].forEach((aisleY) => {
         drawProjectedPoly(
           [
-            [aisleX - 7, -PITCH.halfH - 190],
-            [aisleX + 7, -PITCH.halfH - 190],
-            [aisleX + 7, -PITCH.halfH - 46],
-            [aisleX - 7, -PITCH.halfH - 46]
+            [PITCH.halfW + 48, aisleY - 7],
+            [PITCH.halfW + 210, aisleY - 7],
+            [PITCH.halfW + 210, aisleY + 7],
+            [PITCH.halfW + 48, aisleY + 7]
           ],
           '#334155'
         );
-        for (let stepY = -PITCH.halfH - 52; stepY >= -PITCH.halfH - 182; stepY -= 12) {
-          drawProjectedLine(aisleX - 5, stepY, 0, aisleX + 5, stepY, 0, '#eab308', 1);
+        for (let stepX = PITCH.halfW + 54; stepX <= PITCH.halfW + 202; stepX += 14) {
+          drawProjectedLine(stepX, aisleY - 5, 0, stepX, aisleY + 5, 0, '#eab308', 1);
         }
       });
 
       // Pixel Concourse Dividers & Club Terrace Banners
-      drawProjectedLine(-PITCH.halfW - 170, -PITCH.halfH - 124, 0, PITCH.halfW + 170, -PITCH.halfH - 124, 0, '#38bdf8', 2);
-      drawProjectedLine(-PITCH.halfW - 170, -PITCH.halfH - 45, 0, PITCH.halfW + 170, -PITCH.halfH - 45, 0, '#facc15', 2);
+      drawProjectedLine(PITCH.halfW + 132, -PITCH.halfH - 200, 0, PITCH.halfW + 132, PITCH.halfH + 200, 0, '#38bdf8', 2);
+      drawProjectedLine(PITCH.halfW + 47, -PITCH.halfH - 200, 0, PITCH.halfW + 47, PITCH.halfH + 200, 0, '#facc15', 2);
       [
-        { x0: -345, x1: -200, c1: config.homeTeam.kit.c1, c2: config.homeTeam.kit.c2 },
-        { x0: -165, x1: -20, c1: config.homeTeam.kit.c2, c2: config.homeTeam.kit.c1 },
+        { y0: -250, y1: -145, c1: config.homeTeam.kit.c1, c2: config.homeTeam.kit.c2 },
+        { y0: -115, y1: -16, c1: config.homeTeam.kit.c2, c2: config.homeTeam.kit.c1 },
         {
-          x0: 20,
-          x1: 165,
+          y0: 16,
+          y1: 115,
           c1: isTraining ? config.homeTeam.kit.c1 : config.awayTeam.kit.c1,
           c2: isTraining ? config.homeTeam.kit.c2 : config.awayTeam.kit.c2
         },
         {
-          x0: 200,
-          x1: 345,
+          y0: 145,
+          y1: 250,
           c1: isTraining ? config.homeTeam.kit.c2 : config.awayTeam.kit.c2,
           c2: isTraining ? config.homeTeam.kit.c1 : config.awayTeam.kit.c1
         }
       ].forEach((ban) => {
         drawProjectedPoly(
           [
-            [ban.x0, -PITCH.halfH - 130],
-            [ban.x1, -PITCH.halfH - 130],
-            [ban.x1, -PITCH.halfH - 120],
-            [ban.x0, -PITCH.halfH - 120]
+            [PITCH.halfW + 130, ban.y0],
+            [PITCH.halfW + 140, ban.y0],
+            [PITCH.halfW + 140, ban.y1],
+            [PITCH.halfW + 130, ban.y1]
           ],
           ban.c1,
           ban.c2,
@@ -3826,9 +4712,9 @@ export const MatchCanvas: React.FC<Props> = ({
         );
       });
 
-      // Giant Pixel Stadium Jumbotron above Center Stand
-      const jumbo = worldToScreen(0, -PITCH.halfH - 186, 0, camOverride);
-      if (jumbo.x > -70 && jumbo.x < CANVAS_W + 70) {
+      // Giant Pixel Stadium Jumbotron above Top Goal Stand
+      const jumbo = worldToScreen(PITCH.halfW + 200, 0, 0, camOverride);
+      if (jumbo.x > -70 && jumbo.x < CANVAS_W + 70 && jumbo.y > -20 && jumbo.y < CANVAS_H) {
         const jw = 96;
         const jh = 22;
         const jx = jumbo.x - Math.floor(jw / 2);
@@ -3839,7 +4725,6 @@ export const MatchCanvas: React.FC<Props> = ({
         ctx.fillRect(jx, jy, jw, jh);
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(jx + 3, jy + 3, jw - 6, jh - 6);
-        // Blinking corner lights
         const flashOn = Math.floor(nowSec * 4) % 2 === 0;
         ctx.fillStyle = flashOn ? '#facc15' : '#38bdf8';
         ctx.fillRect(jx + 1, jy + 1, 2, 2);
@@ -3857,10 +4742,10 @@ export const MatchCanvas: React.FC<Props> = ({
         ctx.textAlign = 'left';
       }
 
-      // Pixel Stadium Floodlight Towers (Corners)
-      [-430, 430].forEach((fx) => {
-        const fp = worldToScreen(fx, -PITCH.halfH - 185, 0, camOverride);
-        if (fp.x > -40 && fp.x < CANVAS_W + 40) {
+      // Pixel Stadium Floodlight Towers behind Top Goal Corners
+      [-285, 285].forEach((fy) => {
+        const fp = worldToScreen(PITCH.halfW + 195, fy, 0, camOverride);
+        if (fp.x > -40 && fp.x < CANVAS_W + 40 && fp.y > -20 && fp.y < CANVAS_H) {
           if (weather === 'night') {
             ctx.fillStyle = 'rgba(254, 249, 195, 0.14)';
             ctx.fillRect(fp.x - 19, fp.y - 26, 38, 22);
@@ -3888,21 +4773,21 @@ export const MatchCanvas: React.FC<Props> = ({
         }
       });
 
-      // Animated Jumping 16-Bit Pixel Spectators with Scarves & Flags
+      // Animated Jumping 16-Bit Pixel Spectators behind Top Goal & on Sides
       const scarfAccents = [config.homeTeam.kit.c1, config.homeTeam.kit.c2, config.awayTeam.kit.c1, '#facc15', '#22d3ee'];
       for (let row = 0; row < 5; row++) {
-        const sy = -PITCH.halfH - 60 - row * 22 - (row >= 3 ? 14 : 0);
-        for (let sx = -520; sx <= 520; sx += 16) {
-          if (Math.abs(sx) < 9 || Math.abs(Math.abs(sx) - 180) < 9 || Math.abs(Math.abs(sx) - 360) < 9) continue;
+        const sx = PITCH.halfW + 62 + row * 24 + (row >= 3 ? 16 : 0);
+        for (let sy = -340; sy <= 340; sy += 16) {
+          if (Math.abs(sy) < 9 || Math.abs(Math.abs(sy) - 130) < 9 || Math.abs(Math.abs(sy) - 260) < 9) continue;
           const jump = Math.max(
             0,
-            Math.round(Math.sin(nowSec * (4.5 + g.crowdExcite * 9.5) + sx * 0.14 + row * 1.1) * (1 + g.crowdExcite * 4))
+            Math.round(Math.sin(nowSec * (4.5 + g.crowdExcite * 9.5) + sy * 0.14 + row * 1.1) * (1 + g.crowdExcite * 4))
           );
           const sp = worldToScreen(sx, sy, jump, camOverride);
-          if (sp.x < -10 || sp.x > CANVAS_W + 10 || sp.y < -8 || sp.y > 132) continue;
-          const isHomeFan = sx < 10 || sx % 32 === 0;
+          if (sp.x < -10 || sp.x > CANVAS_W + 10 || sp.y < -8 || sp.y > 160) continue;
+          const isHomeFan = sy < 10 || sy % 32 === 0;
           const shirtCol =
-            (sx + row) % 7 === 0
+            (sy + row) % 7 === 0
               ? '#e2e8f0'
               : isHomeFan
               ? config.homeTeam.kit.c1
@@ -3913,37 +4798,58 @@ export const MatchCanvas: React.FC<Props> = ({
           ctx.fillRect(sp.x - Math.floor(fw / 2) - 1, sp.y - fh - 1, fw + 2, fh + 2);
           ctx.fillStyle = shirtCol;
           ctx.fillRect(sp.x - Math.floor(fw / 2), sp.y - fh, fw, fh);
-          // Spectator head + hair/cap pixel
-          ctx.fillStyle = (sx + row) % 3 === 0 ? '#8d552c' : '#e2b289';
+          ctx.fillStyle = (sy + row) % 3 === 0 ? '#8d552c' : '#e2b289';
           ctx.fillRect(sp.x - 1, sp.y - fh - 3, 3, 3);
-          ctx.fillStyle = (sx + row) % 5 === 0 ? '#facc15' : '#1e293b';
+          ctx.fillStyle = (sy + row) % 5 === 0 ? '#facc15' : '#1e293b';
           ctx.fillRect(sp.x - 1, sp.y - fh - 4, 3, 1);
-          if (g.crowdExcite > 0.35 && (sx + row) % 2 === 0) {
+          if (g.crowdExcite > 0.35 && (sy + row) % 2 === 0) {
             ctx.fillStyle = shirtCol;
             ctx.fillRect(sp.x - Math.floor(fw / 2) - 2, sp.y - fh - 3, 2, 3);
             ctx.fillRect(sp.x + Math.floor(fw / 2) + 1, sp.y - fh - 3, 2, 3);
           }
-          // Colorful waving mini-flags in stands
-          if (Math.abs(sx + row * 17) % 80 < 16) {
-            const wave = Math.round(Math.sin(nowSec * 6 + sx) * 1.5);
+          if (Math.abs(sy + row * 17) % 80 < 16) {
+            const wave = Math.round(Math.sin(nowSec * 6 + sy) * 1.5);
             ctx.fillStyle = '#f8fafc';
             ctx.fillRect(sp.x + 3, sp.y - fh - 8, 1, 7);
-            ctx.fillStyle = scarfAccents[Math.abs(sx + row) % scarfAccents.length];
+            ctx.fillStyle = scarfAccents[Math.abs(sy + row) % scarfAccents.length];
             ctx.fillRect(sp.x + 4, sp.y - fh - 8 + wave, 5, 3);
           }
         }
       }
 
-      // Vibrant Multi-Color 16-Bit Pixel LED Advertising Boards
+      // Side Stand Spectators along Left/Right Touchlines
+      [-1, 1].forEach((sideY) => {
+        for (let row = 0; row < 2; row++) {
+          const sy = (PITCH.halfH + 62 + row * 28) * sideY;
+          for (let sx = -420; sx <= 440; sx += 26) {
+            const jump = Math.max(
+              0,
+              Math.round(Math.sin(nowSec * (4.2 + g.crowdExcite * 8) + sx * 0.12) * (1 + g.crowdExcite * 3))
+            );
+            const sp = worldToScreen(sx, sy, jump, camOverride);
+            if (sp.x < -8 || sp.x > CANVAS_W + 8 || sp.y < 0 || sp.y > CANVAS_H + 8) continue;
+            const shirtCol = (sx + row) % 2 === 0 ? config.homeTeam.kit.c1 : config.awayTeam.kit.c1;
+            const fw = Math.max(3, Math.round(5 * sp.scale));
+            const fh = Math.max(3, Math.round(4 * sp.scale));
+            ctx.fillStyle = '#0e1522';
+            ctx.fillRect(sp.x - Math.floor(fw / 2) - 1, sp.y - fh - 1, fw + 2, fh + 2);
+            ctx.fillStyle = shirtCol;
+            ctx.fillRect(sp.x - Math.floor(fw / 2), sp.y - fh, fw, fh);
+            ctx.fillStyle = (sx + row) % 3 === 0 ? '#8d552c' : '#e2b289';
+            ctx.fillRect(sp.x - 1, sp.y - fh - 3, 3, 3);
+          }
+        }
+      });
+
+      // Vibrant Multi-Color 16-Bit Pixel LED Advertising Boards behind Top Goal (+X)
       const ledBgCols = ['#047857', '#1d4ed8', '#be123c', '#7e22ce', '#0f766e'];
       const ledTrimCols = ['#4ade80', '#22d3ee', '#facc15', '#ec4899', '#38bdf8'];
-      for (let bx = -470; bx < 470; bx += 117) {
-        const idx = Math.floor((bx + 470) / 117);
-        const pL = worldToScreen(bx, -PITCH.halfH - 22, 0, camOverride);
-        const pR = worldToScreen(bx + 114, -PITCH.halfH - 22, 0, camOverride);
+      for (let by = -280; by < 280; by += 112) {
+        const idx = Math.floor((by + 280) / 112);
+        const pL = worldToScreen(PITCH.halfW + 38, by, 0, camOverride);
+        const pR = worldToScreen(PITCH.halfW + 38, by + 108, 0, camOverride);
         const boardH = Math.max(7, Math.round(10 * pL.scale));
         const bw = Math.max(10, pR.x - pL.x);
-        // Dark pixel bezel
         ctx.fillStyle = '#0e1522';
         ctx.fillRect(pL.x - 1, pL.y - boardH - 1, bw + 2, boardH + 2);
         ctx.fillStyle = ledBgCols[idx % ledBgCols.length];
@@ -3952,17 +4858,14 @@ export const MatchCanvas: React.FC<Props> = ({
         ctx.fillRect(pL.x, pL.y - boardH, bw, 1);
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(pL.x, pL.y - 1, bw, 1);
-
-        // Mini pixel soccer ball badge on left of each board
-        if (bw > 34) {
+        if (bw > 30) {
           ctx.fillStyle = '#f8fafc';
           ctx.fillRect(pL.x + 3, pL.y - Math.floor(boardH * 0.72), 4, 4);
           ctx.fillStyle = '#0f172a';
           ctx.fillRect(pL.x + 4, pL.y - Math.floor(boardH * 0.72) + 1, 2, 2);
         }
-
         const midX = Math.round((pL.x + pR.x) * 0.5 + 3);
-        if (midX > -40 && midX < CANVAS_W + 40) {
+        if (midX > -40 && midX < CANVAS_W + 40 && pL.y > -10 && pL.y < CANVAS_H + 10) {
           ctx.font = `700 ${Math.max(5, Math.round(5.5 * pL.scale))}px Silkscreen, monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -3973,19 +4876,21 @@ export const MatchCanvas: React.FC<Props> = ({
         }
       }
 
-      // Pixel LED boards behind Left & Right Goal Lines
-      [-1, 1].forEach((sideSign) => {
-        const bx = (PITCH.halfW + 30) * sideSign;
+      // Side Touchline Pixel LED Boards
+      [-1, 1].forEach((sideY) => {
+        const by = (PITCH.halfH + 20) * sideY;
         [
-          [-235, -75],
-          [75, 235]
-        ].forEach(([y0, y1], bi) => {
+          [-430, -230],
+          [-210, -20],
+          [20, 210],
+          [230, 430]
+        ].forEach(([x0, x1], bi) => {
           drawProjectedPoly(
             [
-              [bx, y0, 0],
-              [bx, y1, 0],
-              [bx, y1, 7],
-              [bx, y0, 7]
+              [x0, by, 0],
+              [x1, by, 0],
+              [x1, by, 7],
+              [x0, by, 7]
             ],
             bi % 2 === 0 ? '#0f172a' : '#1e1b4b',
             '#38bdf8',
@@ -3994,28 +4899,28 @@ export const MatchCanvas: React.FC<Props> = ({
         });
       });
 
-      // Pixel Team Dugouts (Bancos de Reservas)
+      // Pixel Team Dugouts (Bancos de Reservas on Left Touchline)
       (isTraining
-        ? [{ x0: -255, x1: -115, team: config.homeTeam, useAway: config.homeUseAway }]
+        ? [{ x0: -210, x1: -70, team: config.homeTeam, useAway: config.homeUseAway }]
         : [
-            { x0: -255, x1: -115, team: config.homeTeam, useAway: config.homeUseAway },
-            { x0: 115, x1: 255, team: config.awayTeam, useAway: config.awayUseAway }
+            { x0: -210, x1: -70, team: config.homeTeam, useAway: config.homeUseAway },
+            { x0: 70, x1: 210, team: config.awayTeam, useAway: config.awayUseAway }
           ]
       ).forEach((dug) => {
         drawProjectedPoly(
           [
-            [dug.x0, -PITCH.halfH - 46],
-            [dug.x1, -PITCH.halfH - 46],
-            [dug.x1, -PITCH.halfH - 30],
-            [dug.x0, -PITCH.halfH - 30]
+            [dug.x0, -PITCH.halfH - 42],
+            [dug.x1, -PITCH.halfH - 42],
+            [dug.x1, -PITCH.halfH - 28],
+            [dug.x0, -PITCH.halfH - 28]
           ],
           '#0f172a',
           '#64748b',
           1
         );
         for (let si = 0; si < 4; si++) {
-          const dp = worldToScreen(dug.x0 + 22 + si * 30, -PITCH.halfH - 36, 0, camOverride);
-          if (dp.x > -12 && dp.x < CANVAS_W + 12) {
+          const dp = worldToScreen(dug.x0 + 22 + si * 30, -PITCH.halfH - 35, 0, camOverride);
+          if (dp.x > -12 && dp.x < CANVAS_W + 12 && dp.y > 0 && dp.y < CANVAS_H) {
             const sc = dp.scale;
             const sw = Math.max(4, Math.round(5 * sc));
             const sh = Math.max(5, Math.round(6 * sc));
@@ -4030,12 +4935,13 @@ export const MatchCanvas: React.FC<Props> = ({
       });
 
       // Pixel Security Stewards & Gandulas (Ballboys) around the Pitch
-      [-340, -90, 90, 340].forEach((sx) => {
-        drawPixelSteward(sx, -PITCH.halfH - 13, 1);
+      [-310, -40, 40, 310].forEach((sx) => {
+        drawPixelSteward(sx, -PITCH.halfH - 14, 1);
+        drawPixelSteward(sx, PITCH.halfH + 14, -1);
       });
-      [-210, 210].forEach((gx) => {
-        const bp = worldToScreen(gx, -PITCH.halfH - 14, 0, camOverride);
-        if (bp.x > -12 && bp.x < CANVAS_W + 12) {
+      [-1, 1].forEach((sideY) => {
+        const bp = worldToScreen(190, (PITCH.halfH + 14) * sideY, 0, camOverride);
+        if (bp.x > -12 && bp.x < CANVAS_W + 12 && bp.y > 0 && bp.y < CANVAS_H) {
           ctx.fillStyle = '#0f172a';
           ctx.fillRect(bp.x - 3, bp.y - 11, 6, 11);
           ctx.fillStyle = '#22c55e';
@@ -4046,48 +4952,40 @@ export const MatchCanvas: React.FC<Props> = ({
           ctx.fillRect(bp.x + 3, bp.y - 2, 3, 3);
         }
       });
-      [-1, 1].forEach((sideSign) => {
-        [-170, 170].forEach((sy) => drawPixelSteward((PITCH.halfW + 46) * sideSign, sy, -sideSign));
-      });
 
-      // Pixel-Art Photographers behind Left & Right Goal Lines (Matched Scale to Players)
+      // Pixel-Art Photographers behind Top & Bottom Goal Lines
       [-1, 1].forEach((sideSign) => {
-        [-130, -90, 90, 130].forEach((py) => {
-          const pp = worldToScreen((PITCH.halfW + 48) * sideSign, py, 0, camOverride);
+        [-145, -100, 100, 145].forEach((py) => {
+          const pp = worldToScreen((PITCH.halfW + 44) * sideSign, py, 0, camOverride);
           if (pp.x > -24 && pp.x < CANVAS_W + 24 && pp.y > 0 && pp.y < CANVAS_H) {
             const sc = 0.88 * pp.scale;
             const px = pp.x;
             const pyy = pp.y;
             const u = (v: number) => Math.max(1, Math.round(v * sc));
-            // Ground shadow
             ctx.fillStyle = 'rgba(0,0,0,0.36)';
             ctx.fillRect(px - u(6), pyy, u(12), u(3));
-            // Kneeling trousers
             ctx.fillStyle = '#111111';
             ctx.fillRect(px - u(5), pyy - u(9), u(10), u(9));
             ctx.fillStyle = '#0f172a';
             ctx.fillRect(px - u(4), pyy - u(8), u(8), u(7));
-            // Photographer orange bib
             ctx.fillStyle = '#111111';
             ctx.fillRect(px - u(6), pyy - u(20), u(12), u(12));
             ctx.fillStyle = '#ea580c';
             ctx.fillRect(px - u(5), pyy - u(19), u(10), u(10));
-            // Head + hair
             ctx.fillStyle = '#111111';
             ctx.fillRect(px - u(4), pyy - u(28), u(8), u(8));
             ctx.fillStyle = '#e2b289';
             ctx.fillRect(px - u(3), pyy - u(27), u(6), u(6));
             ctx.fillStyle = '#1f1713';
             ctx.fillRect(px - u(4), pyy - u(28), u(8), u(3));
-            // White Telephoto Lens aimed toward pitch
-            const aimDir = sideSign > 0 ? -1 : 1;
+            const aimDir = py <= 0 ? 1 : -1;
             ctx.fillStyle = '#111111';
-            ctx.fillRect(px + (aimDir > 0 ? u(2) : -u(13)), pyy - u(19), u(11), u(5));
+            ctx.fillRect(px + (aimDir > 0 ? u(2) : -u(11)), pyy - u(19), u(9), u(4));
             ctx.fillStyle = '#e2e8f0';
-            ctx.fillRect(px + (aimDir > 0 ? u(3) : -u(12)), pyy - u(18), u(9), u(3));
+            ctx.fillRect(px + (aimDir > 0 ? u(3) : -u(10)), pyy - u(18), u(7), u(2));
 
             if (g.photoFlash > 0 && Math.random() < 0.35) {
-              const flashX = px + aimDir * u(12);
+              const flashX = px + aimDir * u(10);
               const flashY = pyy - u(17);
               ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
               ctx.fillRect(flashX - u(4), flashY - u(4), u(8), u(8));
@@ -4260,58 +5158,89 @@ export const MatchCanvas: React.FC<Props> = ({
         }
       }
 
-      // 3D Pixel Art Goals with Cyan/White Stanchions & Crisp Grid Net
-      const drawGoal = (sideSign: number, ripple: number) => {
+      const activeBall = snap ? snap.ball : g.ball;
+
+      // Live WSC Curved Swipe Trajectory Preview on Pitch
+      if (
+        !snap &&
+        g.pointerSwipe.active &&
+        g.pointerSwipe.hasBallAtStart &&
+        g.pointerSwipe.maxDist > 16 &&
+        g.pointerSwipe.curY < g.pointerSwipe.startY - 12
+      ) {
+        const bStart = worldToScreen(activeBall.x, activeBall.y, activeBall.z, camOverride);
+        const endScrX = g.pointerSwipe.curX;
+        const endScrY = g.pointerSwipe.curY;
+        const chordMidX = (g.pointerSwipe.startX + endScrX) * 0.5;
+        const curveBow = g.pointerSwipe.midX - chordMidX;
+        const ctrlX = (bStart.x + endScrX) * 0.5 + curveBow * 1.45;
+        const ctrlY = (bStart.y + endScrY) * 0.5 - 12;
+
+        for (let step = 1; step <= 10; step++) {
+          const t = step / 10;
+          const omt = 1 - t;
+          const px = Math.round(omt * omt * bStart.x + 2 * omt * t * ctrlX + t * t * endScrX);
+          const py = Math.round(omt * omt * bStart.y + 2 * omt * t * ctrlY + t * t * endScrY);
+          const dotSz = step === 10 ? 5 : step >= 7 ? 3 : 2;
+          ctx.fillStyle = '#090d16';
+          ctx.fillRect(px - Math.floor(dotSz / 2) - 1, py - Math.floor(dotSz / 2) - 1, dotSz + 2, dotSz + 2);
+          ctx.fillStyle = step === 10 ? '#facc15' : '#4ade80';
+          ctx.fillRect(px - Math.floor(dotSz / 2), py - Math.floor(dotSz / 2), dotSz, dotSz);
+        }
+      }
+
+      // 3D Pixel Art Goals with Cyan/White Stanchions & Crisp Grid Net (Split for Depth Sorting)
+      const drawGoal = (sideSign: number, ripple: number, part: 'net' | 'frame') => {
         const gx = PITCH.halfW * sideSign;
         const backX = (PITCH.halfW + PITCH.goalDepth) * sideSign + Math.sin(ripple * 18) * ripple * 6.5 * sideSign;
-        const topY = -PITCH.goalHalfW;
-        const botY = PITCH.goalHalfW;
+        const leftY = -PITCH.goalHalfW;
+        const rightY = PITCH.goalHalfW;
         const gh = PITCH.goalHeight;
 
-        drawProjectedPoly(
-          [
-            [gx, topY],
-            [backX, topY],
-            [backX, botY],
-            [gx, botY]
-          ],
-          'rgba(6, 20, 14, 0.32)'
-        );
+        if (part === 'net') {
+          drawProjectedPoly(
+            [
+              [gx, leftY],
+              [backX, leftY],
+              [backX, rightY],
+              [gx, rightY]
+            ],
+            'rgba(6, 20, 14, 0.32)'
+          );
 
-        const netC = 'rgba(240, 253, 250, 0.65)';
-        for (let i = 1; i <= 10; i++) {
-          const ny = topY + ((botY - topY) * i) / 11;
-          drawProjectedLine(backX, ny, 0, backX, ny, gh, netC, 1);
-          drawProjectedLine(gx, ny, gh, backX, ny, gh, netC, 1);
-        }
-        for (let j = 1; j <= 5; j++) {
-          const nz = (gh * j) / 6;
-          drawProjectedLine(backX, topY, nz, backX, botY, nz, netC, 1);
-          drawProjectedLine(gx, topY, nz, backX, topY, nz, netC, 1);
-          drawProjectedLine(gx, botY, nz, backX, botY, nz, netC, 1);
-        }
+          const netC = 'rgba(240, 253, 250, 0.65)';
+          for (let i = 1; i <= 10; i++) {
+            const ny = leftY + ((rightY - leftY) * i) / 11;
+            drawProjectedLine(backX, ny, 0, backX, ny, gh, netC, 1);
+            drawProjectedLine(gx, ny, gh, backX, ny, gh, netC, 1);
+          }
+          for (let j = 1; j <= 5; j++) {
+            const nz = (gh * j) / 6;
+            drawProjectedLine(backX, leftY, nz, backX, rightY, nz, netC, 1);
+            drawProjectedLine(gx, leftY, nz, backX, leftY, nz, netC, 1);
+            drawProjectedLine(gx, rightY, nz, backX, rightY, nz, netC, 1);
+          }
 
-        // Rear support frame (teal/slate pixel beams)
-        drawProjectedLine(gx, topY, gh, backX, topY, gh, '#94a3b8', 2);
-        drawProjectedLine(gx, botY, gh, backX, botY, gh, '#94a3b8', 2);
-        drawProjectedLine(backX, topY, 0, backX, topY, gh, '#0e7490', 2);
-        drawProjectedLine(backX, botY, 0, backX, botY, gh, '#0e7490', 2);
-        drawProjectedLine(backX, topY, 0, backX, botY, 0, '#0f172a', 2);
+          drawProjectedLine(gx, leftY, gh, backX, leftY, gh, '#94a3b8', 2);
+          drawProjectedLine(gx, rightY, gh, backX, rightY, gh, '#94a3b8', 2);
+          drawProjectedLine(backX, leftY, 0, backX, leftY, gh, '#0e7490', 2);
+          drawProjectedLine(backX, rightY, 0, backX, rightY, gh, '#0e7490', 2);
+          drawProjectedLine(backX, leftY, 0, backX, rightY, 0, '#0f172a', 2);
+          return;
+        }
 
         // Front Pixel Goal Posts & Crossbar
-        drawProjectedLine(gx, topY, 0, gx, topY, gh, '#0e7490', 4);
-        drawProjectedLine(gx, topY, 0, gx, topY, gh, '#ffffff', 2);
-        drawProjectedLine(gx, botY, 0, gx, botY, gh, '#0e7490', 4);
-        drawProjectedLine(gx, botY, 0, gx, botY, gh, '#ffffff', 2);
-        drawProjectedLine(gx, topY, gh, gx, botY, gh, '#94a3b8', 4);
-        drawProjectedLine(gx, topY, gh, gx, botY, gh, '#ffffff', 2);
+        drawProjectedLine(gx, leftY, 0, gx, leftY, gh, '#0e7490', 4);
+        drawProjectedLine(gx, leftY, 0, gx, leftY, gh, '#ffffff', 2);
+        drawProjectedLine(gx, rightY, 0, gx, rightY, gh, '#0e7490', 4);
+        drawProjectedLine(gx, rightY, 0, gx, rightY, gh, '#ffffff', 2);
+        drawProjectedLine(gx, leftY, gh, gx, rightY, gh, '#94a3b8', 4);
+        drawProjectedLine(gx, leftY, gh, gx, rightY, gh, '#ffffff', 2);
       };
 
-      const activeBall = snap ? snap.ball : g.ball;
       const drawBall = () => {
         const sh = worldToScreen(activeBall.x, activeBall.y, 0, camOverride);
         if (activeBall.z > 4) {
-          // Crisp Pixel Cup Soccer dark dash shadow when ball is airborne
           const dashW = Math.max(5, Math.round((8 - activeBall.z * 0.04) * sh.scale));
           ctx.fillStyle = 'rgba(6, 20, 12, 0.72)';
           ctx.fillRect(sh.x - Math.floor(dashW / 2), sh.y, dashW, 2);
@@ -4321,7 +5250,6 @@ export const MatchCanvas: React.FC<Props> = ({
           ctx.fillRect(sh.x - 3, sh.y - 1, 6, 4);
         }
 
-        // Subtle pixel speed-trail on fast power shots
         const ballSpd = snap ? 0 : Math.hypot(g.ball.vx, g.ball.vy);
         if (ballSpd > 370) {
           for (let ti = 1; ti <= 2; ti++) {
@@ -4340,9 +5268,11 @@ export const MatchCanvas: React.FC<Props> = ({
         drawSoccerBallHD(ctx, pos.x, Math.round(pos.y - r * 0.72), r, activeBall.spin);
       };
 
-      const drawables: { y: number; fn: () => void }[] = [
-        { y: -PITCH.goalHalfW - 2, fn: () => drawGoal(-1, g.netRippleLeft) },
-        { y: -PITCH.goalHalfW - 1, fn: () => drawGoal(1, g.netRippleRight) }
+      const drawables: { depth: number; fn: () => void }[] = [
+        { depth: PITCH.halfW + PITCH.goalDepth + 2, fn: () => drawGoal(1, g.netRippleRight, 'net') },
+        { depth: PITCH.halfW, fn: () => drawGoal(1, g.netRippleRight, 'frame') },
+        { depth: -PITCH.halfW, fn: () => drawGoal(-1, g.netRippleLeft, 'frame') },
+        { depth: -PITCH.halfW - PITCH.goalDepth - 2, fn: () => drawGoal(-1, g.netRippleLeft, 'net') }
       ];
 
       // Draw Pixel Referee (hidden in solo Arena de Treino)
@@ -4350,7 +5280,7 @@ export const MatchCanvas: React.FC<Props> = ({
         const refX = snap ? snap.refX : g.ref.x;
         const refY = snap ? snap.refY : g.ref.y;
         drawables.push({
-          y: refY,
+          depth: refX,
           fn: () => {
             const rp = worldToScreen(refX, refY, 0, camOverride);
             drawHDPlayerSprite(
@@ -4362,7 +5292,7 @@ export const MatchCanvas: React.FC<Props> = ({
               config.homeTeam,
               false,
               {
-                dirX: snap ? snap.refDir : g.ref.dirX,
+                dirX: refY <= 0 ? 1 : -1,
                 frame: snap ? snap.refFrame : g.ref.frame,
                 animTime: snap ? snap.refAnimTime : g.ref.animTime,
                 action: 'run',
@@ -4382,16 +5312,26 @@ export const MatchCanvas: React.FC<Props> = ({
 
         const wx = snapP ? snapP.x : pl.x;
         const wy = snapP ? snapP.y : pl.y;
-        const dirX = snapP ? snapP.dirX : pl.dirX;
         const frame = snapP ? snapP.frame : pl.frame;
         const animTime = snapP ? snapP.animTime : pl.animTime;
         const action = snapP ? snapP.action : pl.action;
         const diveDir = snapP ? snapP.diveDir : pl.diveDir;
+        const visualDir = snapP
+          ? wy <= 0
+            ? 1
+            : -1
+          : Math.abs(pl.dirY) > 0.14
+          ? pl.dirY >= 0
+            ? 1
+            : -1
+          : wy <= 0
+          ? 1
+          : -1;
 
         const celebrateVariant = snapP?.celebrateVariant ?? pl.celebrateVariant ?? g.celebrateVariant;
 
         drawables.push({
-          y: wy,
+          depth: wx,
           fn: () => {
             const pos = worldToScreen(wx, wy, 0, camOverride);
             const px = pos.x;
@@ -4403,38 +5343,34 @@ export const MatchCanvas: React.FC<Props> = ({
             const isPassTarget = !snap && !isOnlineGuest && g.passTarget === pl && pl !== g.activeHome;
             const isCarrier = snap ? snap.ball.ownerId === pl.id : g.ball.owner === pl;
 
-            // 16-Bit Pixel-Stepped 4-Arc Selector Ring (no anti-aliased ellipse blur)
             if (isP1 || isP2 || isCarrier) {
-              const col = isP2 && !isP1 ? '#fb7185' : isCarrier && !isP1 ? '#facc15' : '#22d3ee';
-              const rx = 11 * pos.scale;
-              const ry = 4.6 * pos.scale;
-              const arcs: [number, number][] = [
-                [0.25, 1.25],
-                [1.85, 2.85],
-                [3.4, 4.4],
-                [5.0, 6.0]
-              ];
-              for (const [a0, a1] of arcs) {
-                const steps = 6;
-                for (let sIdx = 0; sIdx <= steps; sIdx++) {
-                  const ang = a0 + ((a1 - a0) * sIdx) / steps;
-                  const sx = Math.round(px + Math.cos(ang) * rx);
-                  const sy = Math.round(py + 1 + Math.sin(ang) * ry);
-                  ctx.fillStyle = '#0e1522';
-                  ctx.fillRect(sx - 1, sy, 3, 2);
-                  ctx.fillStyle = col;
-                  ctx.fillRect(sx, sy, 2, 1);
-                }
-              }
+              const col = isP2 && !isP1 ? '#fb7185' : isCarrier && !isP1 ? '#fbbf24' : '#10b981';
+              const rx = 11.5 * pos.scale;
+              const ry = 4.8 * pos.scale;
+              ctx.save();
+              ctx.strokeStyle = 'rgba(8, 12, 20, 0.85)';
+              ctx.lineWidth = 2.5;
+              ctx.beginPath();
+              ctx.ellipse(px, py + 1.5, rx, ry, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = col;
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.ellipse(px, py + 1.5, rx, ry, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
             } else if (isPassTarget) {
-              // Subtle pixel pass-target brackets on intended teammate
               const pulse = Math.round(Math.sin(nowSec * 9) * 1);
-              const rx = Math.round(9 * pos.scale + pulse);
-              const ry = Math.round(4 * pos.scale);
-              ctx.fillStyle = 'rgba(34, 211, 238, 0.72)';
-              ctx.fillRect(px - rx, py - 1, 3, 2);
-              ctx.fillRect(px + rx - 2, py - 1, 3, 2);
-              ctx.fillRect(px - 2, py + ry, 4, 1);
+              const rx = 9 * pos.scale + pulse;
+              const ry = 3.8 * pos.scale;
+              ctx.save();
+              ctx.strokeStyle = 'rgba(16, 185, 129, 0.72)';
+              ctx.lineWidth = 1.2;
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath();
+              ctx.ellipse(px, py + 1.5, rx, ry, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
             }
 
             if (!snap && ((isP1 && g.p1Charging) || (isP2 && g.p2Charging))) {
@@ -4442,12 +5378,12 @@ export const MatchCanvas: React.FC<Props> = ({
               const bw = Math.round(24 * pos.scale);
               ctx.fillStyle = '#090d16';
               ctx.fillRect(px - Math.floor(bw / 2), py + 6, bw, 4);
-              ctx.fillStyle = pwr > 0.7 ? '#ef4444' : pwr > 0.4 ? '#facc15' : '#22c55e';
+              ctx.fillStyle = pwr > 0.7 ? '#ef4444' : pwr > 0.4 ? '#facc15' : '#10b981';
               ctx.fillRect(px - Math.floor(bw / 2) + 1, py + 7, Math.max(2, Math.round((bw - 2) * pwr)), 2);
               if (isP1) {
                 const mvAim = getP1Move();
                 const aimEndY = mvAim.iy !== 0 ? mvAim.iy * (PITCH.goalHalfW - 8) : pl.y * 0.25;
-                const guidePos = worldToScreen(pl.x + 28, pl.y + (aimEndY - pl.y) * 0.16, 4, camOverride);
+                const guidePos = worldToScreen(pl.x + 28, pl.y + (aimEndY - pl.y) * 0.22, 4, camOverride);
                 ctx.fillStyle = '#0e1522';
                 ctx.fillRect(guidePos.x - 2, guidePos.y - 2, 5, 5);
                 ctx.fillStyle = '#facc15';
@@ -4456,7 +5392,7 @@ export const MatchCanvas: React.FC<Props> = ({
             }
 
             drawHDPlayerSprite(ctx, px, py, sc, pl.data, pl.team, pl.useAway, {
-              dirX,
+              dirX: visualDir,
               frame,
               animTime,
               action,
@@ -4465,36 +5401,42 @@ export const MatchCanvas: React.FC<Props> = ({
               shadow: true
             });
 
-            // Crisp Pixel Triangle Indicator above controlled player
             if (isP1 || isP2) {
-              const bob = Math.round(Math.sin(performance.now() * 0.009) * 1.5);
-              const ay = Math.round(py - 31 * sc + bob);
-              const col = isP1 ? '#22d3ee' : '#fb7185';
-              ctx.fillStyle = '#0e1522';
-              ctx.fillRect(px - 4, ay - 5, 8, 2);
-              ctx.fillRect(px - 3, ay - 3, 6, 2);
-              ctx.fillRect(px - 2, ay - 1, 4, 1);
-              ctx.fillRect(px - 1, ay, 2, 1);
+              const bob = Math.round(Math.sin(performance.now() * 0.008) * 1.3);
+              const ay = Math.round(py - 32 * sc + bob);
+              const col = isP1 ? '#10b981' : '#fb7185';
+              ctx.save();
               ctx.fillStyle = col;
-              ctx.fillRect(px - 3, ay - 4, 6, 1);
-              ctx.fillRect(px - 2, ay - 3, 4, 2);
-              ctx.fillRect(px - 1, ay - 1, 2, 1);
+              ctx.strokeStyle = '#090d16';
+              ctx.lineWidth = 1.4;
+              ctx.beginPath();
+              ctx.moveTo(px - 4.5, ay - 5);
+              ctx.lineTo(px + 4.5, ay - 5);
+              ctx.lineTo(px, ay + 1);
+              ctx.closePath();
+              ctx.fill();
+              ctx.stroke();
+              ctx.restore();
             } else if (isPassTarget) {
-              const bob = Math.round(Math.sin(nowSec * 10) * 1);
+              const bob = Math.round(Math.sin(nowSec * 9) * 1);
               const ay = Math.round(py - 29 * sc + bob);
-              ctx.fillStyle = '#0e1522';
-              ctx.fillRect(px - 2, ay - 3, 5, 4);
-              ctx.fillStyle = '#22d3ee';
-              ctx.fillRect(px - 1, ay - 2, 3, 2);
+              ctx.fillStyle = 'rgba(16, 185, 129, 0.85)';
+              ctx.beginPath();
+              ctx.moveTo(px - 3, ay - 3);
+              ctx.lineTo(px + 3, ay - 3);
+              ctx.lineTo(px, ay + 1);
+              ctx.closePath();
+              ctx.fill();
             }
 
-            // Crisp 16-Bit Pixel Nameplate above player head
             const distToBall = Math.hypot(wx - activeBall.x, wy - activeBall.y);
             if (isCarrier || isP1 || isP2 || distToBall < 130) {
               const isFocus = isCarrier || isP1 || isP2;
               const lbl = isFocus ? `${pl.data.num} ${pl.data.name}` : pl.data.name;
               ctx.save();
-              ctx.font = isFocus ? '700 7px Silkscreen, monospace' : '400 6px Silkscreen, monospace';
+              ctx.font = isFocus
+                ? '800 8px "Barlow Condensed", sans-serif'
+                : '700 7px "Barlow Condensed", sans-serif';
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
               const tw = Math.ceil(ctx.measureText(lbl).width);
@@ -4504,17 +5446,15 @@ export const MatchCanvas: React.FC<Props> = ({
               const rx = Math.round(px - pw / 2);
               const ry = Math.round(ny - ph / 2);
 
-              ctx.fillStyle = '#0e1522';
-              ctx.fillRect(rx - 1, ry - 1, pw + 2, ph + 2);
-              ctx.fillStyle = isFocus ? 'rgba(10, 18, 32, 0.94)' : 'rgba(10, 18, 32, 0.76)';
+              ctx.fillStyle = isFocus ? 'rgba(9, 13, 22, 0.92)' : 'rgba(9, 13, 22, 0.72)';
               ctx.fillRect(rx, ry, pw, ph);
 
               const accent = isP1
-                ? '#22d3ee'
+                ? '#10b981'
                 : isP2
                 ? '#fb7185'
                 : isCarrier
-                ? '#facc15'
+                ? '#fbbf24'
                 : pl.side === 'home'
                 ? '#38bdf8'
                 : '#f87171';
@@ -4522,15 +5462,15 @@ export const MatchCanvas: React.FC<Props> = ({
               ctx.fillRect(rx, ry + ph - 1, pw, 1);
 
               ctx.fillStyle = isFocus ? '#ffffff' : '#e2e8f0';
-              ctx.fillText(lbl, px, ny);
+              ctx.fillText(lbl, px, ny + 0.5);
               ctx.restore();
             }
           }
         });
       }
 
-      drawables.push({ y: activeBall.y + 0.5, fn: drawBall });
-      drawables.sort((a, b) => a.y - b.y);
+      drawables.push({ depth: activeBall.x - 0.5, fn: drawBall });
+      drawables.sort((a, b) => b.depth - a.depth);
       for (const d of drawables) d.fn();
 
       // Pixel Square Turf/Dust/Confetti Particles
@@ -4625,7 +5565,7 @@ export const MatchCanvas: React.FC<Props> = ({
 
       ctx.restore();
 
-      // Pixel-Art Tactical Radar Minimap
+      // Vertical Pixel-Art Tactical Radar Minimap (Forward-Goal Top-Up)
       const rc = radarRef.current;
       if (rc) {
         const rctx = rc.getContext('2d');
@@ -4635,36 +5575,36 @@ export const MatchCanvas: React.FC<Props> = ({
           rctx.fillStyle = '#15803d';
           rctx.fillRect(0, 0, rc.width, rc.height);
           rctx.fillStyle = '#166534';
-          for (let sx = 0; sx < rc.width; sx += 20) {
-            rctx.fillRect(sx, 0, 10, rc.height);
+          for (let sy = 0; sy < rc.height; sy += 20) {
+            rctx.fillRect(0, sy, rc.width, 10);
           }
 
           rctx.strokeStyle = 'rgba(240, 253, 244, 0.85)';
           rctx.lineWidth = 1;
           rctx.strokeRect(3.5, 3.5, rc.width - 7, rc.height - 7);
           rctx.beginPath();
-          rctx.moveTo(Math.round(rc.width / 2) + 0.5, 4);
-          rctx.lineTo(Math.round(rc.width / 2) + 0.5, rc.height - 4);
+          rctx.moveTo(4, Math.round(rc.height / 2) + 0.5);
+          rctx.lineTo(rc.width - 4, Math.round(rc.height / 2) + 0.5);
           rctx.stroke();
-          rctx.strokeRect(Math.round(rc.width / 2) - 9, Math.round(rc.height / 2) - 9, 18, 18);
-          rctx.strokeRect(3.5, 16.5, 18, rc.height - 33);
-          rctx.strokeRect(rc.width - 21.5, 16.5, 18, rc.height - 33);
+          rctx.strokeRect(Math.round(rc.width / 2) - 8, Math.round(rc.height / 2) - 8, 16, 16);
+          rctx.strokeRect(15.5, 3.5, rc.width - 31, 18);
+          rctx.strokeRect(15.5, rc.height - 21.5, rc.width - 31, 18);
 
           for (const pl of g.players) {
             const sp = snap ? snap.players.find((x) => x.id === pl.id) : null;
             if (sp ? sp.ejected : pl.ejected) continue;
             const px = sp ? sp.x : pl.x;
             const py = sp ? sp.y : pl.y;
-            const rx = Math.round(((px + PITCH.halfW) / (PITCH.halfW * 2)) * (rc.width - 12) + 6);
-            const ry = Math.round(((py + PITCH.halfH) / (PITCH.halfH * 2)) * (rc.height - 12) + 6);
+            const rx = Math.round(((py + PITCH.halfH) / (PITCH.halfH * 2)) * (rc.width - 12) + 6);
+            const ry = Math.round(((PITCH.halfW - px) / (PITCH.halfW * 2)) * (rc.height - 12) + 6);
             rctx.fillStyle = '#090d16';
             rctx.fillRect(rx - 3, ry - 3, 6, 6);
             rctx.fillStyle = pl.side === 'home' ? '#38bdf8' : '#ef4444';
             rctx.fillRect(rx - 2, ry - 2, 4, 4);
           }
 
-          const brx = Math.round(((activeBall.x + PITCH.halfW) / (PITCH.halfW * 2)) * (rc.width - 12) + 6);
-          const bry = Math.round(((activeBall.y + PITCH.halfH) / (PITCH.halfH * 2)) * (rc.height - 12) + 6);
+          const brx = Math.round(((activeBall.y + PITCH.halfH) / (PITCH.halfH * 2)) * (rc.width - 12) + 6);
+          const bry = Math.round(((PITCH.halfW - activeBall.x) / (PITCH.halfW * 2)) * (rc.height - 12) + 6);
           rctx.fillStyle = '#090d16';
           rctx.fillRect(brx - 3, bry - 3, 6, 6);
           rctx.fillStyle = '#ffffff';
@@ -4675,6 +5615,8 @@ export const MatchCanvas: React.FC<Props> = ({
 
     let lastTime = performance.now();
     let hudSyncAcc = 0;
+    let lastSimState = g.state;
+    let lastHalfPaused = false;
     let stateSyncAcc = 0;
     let guestSendAcc = 0;
     let lastGuestSent: OnlineGuestInput = {
@@ -4747,12 +5689,21 @@ export const MatchCanvas: React.FC<Props> = ({
         }
       }
 
+      const curHalfPaused = g.state === 'SIMULATING' && g.sim.minute >= 45 && !g.sim.halftimeDone && !simFastForwardRef.current;
+      if (g.state !== lastSimState || curHalfPaused !== lastHalfPaused) {
+        lastSimState = g.state;
+        lastHalfPaused = curHalfPaused;
+        hudSyncAcc = 1;
+      }
+
       hudSyncAcc += rawDt;
       if (hudSyncAcc > 0.08) {
         hudSyncAcc = 0;
         const p1 = g.activeHome;
         const p2 = hasHumanAway || isOnlineGuest ? g.activeAway : g.ball.owner?.side === 'away' ? g.ball.owner : g.activeAway;
-        const matchSec = Math.min(5400, Math.floor((g.elapsed / matchDuration) * 5400));
+        const matchSec = isHighlights
+          ? Math.min(5400, Math.floor(g.sim.minute * 60))
+          : Math.min(5400, Math.floor((g.elapsed / matchDuration) * 5400));
         const mm = String(Math.floor(matchSec / 60)).padStart(2, '0');
         const ss = String(matchSec % 60).padStart(2, '0');
 
@@ -4761,12 +5712,12 @@ export const MatchCanvas: React.FC<Props> = ({
           if (g.setPiece.side === 'home' && (lockedIdx === undefined || g.setPiece.taker === g.activeHome)) {
             hint =
               g.setPiece.kind === 'penalty'
-                ? 'PÊNALTI: Mire (W/S ou Analógico) · Segure Chute (Espaço/K)!'
+                ? 'PÊNALTI: Deslize p/ cima ou use A/D + Espaço/K!'
                 : g.setPiece.kind === 'corner'
-                ? 'ESCANTEIO: Mire (W/S/A/D) · L/Espaço Cruza · J Passe curto!'
+                ? 'ESCANTEIO: Toque na área ou A/D Mira · L/Espaço Cruza!'
                 : g.setPiece.kind === 'throw_in'
-                ? 'LATERAL: Mire (W/S/A/D) · J Passe · L/Espaço Lançamento!'
-                : 'FALTA: Mire · Curva (A/D) · Segure Espaço/K Chuta · J Passe · L Cruzamento';
+                ? 'LATERAL: Toque p/ passar ou A/D + J/L!'
+                : 'FALTA: Deslize com curva p/ gol ou A/D Mira + Espaço/K!';
           } else if (hasHumanAway && g.setPiece.side === 'away') {
             hint =
               g.setPiece.kind === 'corner'
@@ -4775,7 +5726,7 @@ export const MatchCanvas: React.FC<Props> = ({
                 ? 'P2 LATERAL: Setas miram · N Passe · Enter/M Lançamento'
                 : 'P2 BOLA PARADA: Setas miram · Segure Enter/M para bater!';
           } else if (g.setPiece.kind === 'penalty') {
-            hint = 'DEFENDA O PÊNALTI: Cima ou Baixo para pular no canto!';
+            hint = 'DEFENDA O PÊNALTI: Esquerda (A/←) ou Direita (D/→) para pular!';
           }
         }
 
@@ -4798,6 +5749,22 @@ export const MatchCanvas: React.FC<Props> = ({
           p2Stamina: Math.round(p2 ? p2.stamina : 100),
           setPieceHint: hint
         });
+
+        if (isHighlights) {
+          setSimUi({
+            active: g.state === 'SIMULATING',
+            minute: Math.min(90, Math.floor(g.sim.minute)),
+            halftimePaused: g.state === 'SIMULATING' && g.sim.minute >= 45 && !g.sim.halftimeDone && !simFastForwardRef.current,
+            speed: simSpeedRef.current,
+            fastSim: simFastForwardRef.current,
+            homeMomentum: Math.round(g.sim.momentum),
+            events: g.sim.events,
+            highlightBanner:
+              g.sim.bannerTtl > 0 && g.sim.bannerTitle
+                ? { title: g.sim.bannerTitle, subtitle: g.sim.bannerSub, isDefense: g.sim.bannerIsDefense }
+                : null
+          });
+        }
 
         setSquadSnapshot(
           g.players
@@ -4835,6 +5802,10 @@ export const MatchCanvas: React.FC<Props> = ({
       unsubGuestInput();
       unsubRemoteState();
       Narrator.stop();
+      canvas.removeEventListener('pointerdown', onCanvasPointerDown);
+      canvas.removeEventListener('pointermove', onCanvasPointerMove);
+      canvas.removeEventListener('pointerup', onCanvasPointerUp);
+      canvas.removeEventListener('pointercancel', onCanvasPointerCancel);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
@@ -4855,104 +5826,94 @@ export const MatchCanvas: React.FC<Props> = ({
         ref={canvasRef}
         width={CANVAS_W}
         height={CANVAS_H}
-        className="block w-full h-full max-w-[177.78vh] max-h-[56.25vw] shadow-2xl pixelated"
+        className="block w-full h-full max-w-[177.78vh] max-h-[56.25vw] shadow-2xl pixelated touch-none select-none cursor-crosshair"
       />
 
-      {/* Pixel Cup Soccer Inspired Broadcast HUD Overlay */}
-      <div className="absolute inset-0 pointer-events-none flex flex-col justify-between p-2 sm:p-4 z-10">
-        <div className="relative flex items-start justify-between gap-2">
-          {/* Top-Left Commentary & Training Controls */}
-          <div className="flex flex-col items-start gap-1.5 mt-12 sm:mt-14 lg:mt-0 max-w-[180px] sm:max-w-[260px] xl:max-w-[320px]">
-            <div className="bg-slate-950/88 border-2 border-slate-900 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] font-semibold text-amber-200 shadow-lg truncate max-w-full">
-              {commentary}
-            </div>
+      {/* EA Sports FC / FIFA Broadcast HUD Overlay */}
+      <div className="absolute inset-0 pointer-events-none flex flex-col justify-between p-2.5 sm:p-4 z-10">
+        <div className="flex items-start justify-between gap-2">
+          {/* Top-Left Classic FIFA TV Scorebug & Commentary */}
+          <div className="flex flex-col items-start gap-1.5 max-w-[290px] sm:max-w-[380px]">
+            {isTrainingMode ? (
+              <div className="flex items-center bg-[#0b1019]/92 border border-white/15 rounded overflow-hidden shadow-2xl tabular-nums">
+                <div
+                  className="w-1.5 self-stretch"
+                  style={{ backgroundColor: config.homeTeam.kit.c1 }}
+                />
+                <div className="flex items-center gap-1.5 px-2.5 py-1">
+                  <canvas ref={homeCrestRef} width={48} height={48} className="w-5 h-5" />
+                  <span className="font-display italic text-sm sm:text-base font-black text-white">
+                    {config.homeTeam.abbr}
+                  </span>
+                </div>
+                <div className="px-2.5 py-1 bg-slate-900 font-display text-sm font-black text-emerald-400">
+                  GOLS {hudState.homeScore}
+                </div>
+                <div className="px-2.5 py-1 bg-emerald-500 text-slate-950 font-display italic text-xs sm:text-sm font-black">
+                  {hudState.clockText}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-stretch bg-[#0b1019]/92 border border-white/15 rounded overflow-hidden shadow-2xl tabular-nums">
+                {/* Home Club Color Strip + Crest + Tricode */}
+                <div
+                  className="w-1.5 self-stretch"
+                  style={{ backgroundColor: config.homeTeam.kit.c1 }}
+                />
+                <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#131b29]">
+                  <canvas ref={homeJerseyRef} width={36} height={36} className="w-4 h-4 hidden sm:block" />
+                  <canvas ref={homeCrestRef} width={48} height={48} className="w-5 h-5" />
+                  <span className="font-display italic text-sm sm:text-base font-black tracking-wide text-white">
+                    {config.homeTeam.abbr}
+                  </span>
+                </div>
 
-            {isTrainingMode && (
-              <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetTrainingRef.current = true;
-                  }}
-                  className="min-h-[28px] px-2.5 rounded-lg border border-emerald-400/50 bg-slate-950/90 hover:bg-emerald-950 text-[10px] sm:text-[11px] font-bold text-emerald-300 cursor-pointer shadow"
-                >
-                  Resetar Bola (R)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    trainingAttackPosRef.current = true;
-                  }}
-                  className="min-h-[28px] px-2.5 rounded-lg border border-amber-400/50 bg-slate-950/90 hover:bg-amber-950 text-[10px] sm:text-[11px] font-bold text-amber-300 cursor-pointer shadow"
-                >
-                  Ir p/ Área
-                </button>
+                {/* Central FIFA Score Core */}
+                <div className="flex items-center gap-1.5 px-3 py-1 bg-[#070a10] font-display text-base sm:text-lg font-black text-white border-x border-white/10">
+                  <span>{hudState.homeScore}</span>
+                  <span className="text-slate-500">-</span>
+                  <span>{hudState.awayScore}</span>
+                </div>
+
+                {/* Away Tricode + Crest + Club Color Strip */}
+                <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#131b29]">
+                  <span className="font-display italic text-sm sm:text-base font-black tracking-wide text-white">
+                    {config.awayTeam.abbr}
+                  </span>
+                  <canvas ref={awayCrestRef} width={48} height={48} className="w-5 h-5" />
+                  <canvas ref={awayJerseyRef} width={36} height={36} className="w-4 h-4 hidden sm:block" />
+                </div>
+                <div
+                  className="w-1.5 self-stretch"
+                  style={{ backgroundColor: config.awayTeam.kit.c1 }}
+                />
+
+                {/* FIFA Match Clock Pill */}
+                <div className="flex items-center px-2.5 py-1 bg-emerald-500 text-slate-950 font-display italic text-sm sm:text-base font-black">
+                  {hudState.clockText}
+                </div>
               </div>
             )}
 
+            <div className="bg-[#0b1019]/85 border border-white/10 rounded px-2.5 py-1 text-[10px] sm:text-[11px] font-semibold text-slate-200 shadow-lg truncate max-w-full">
+              {commentary}
+            </div>
+
             {hudState.setPieceHint && (
-              <div className="bg-amber-400 text-slate-950 border-2 border-slate-950 rounded-lg px-2.5 py-1 text-[11px] font-extrabold shadow-lg">
+              <div className="bg-emerald-500 text-slate-950 rounded px-2.5 py-1 text-[11px] font-black shadow-lg">
                 {hudState.setPieceHint}
               </div>
             )}
           </div>
 
-          {/* Top-Center 16-Bit Pixel Broadcast Scoreboard */}
-          <div className="absolute left-1/2 -translate-x-1/2 top-0 flex flex-col items-center pointer-events-none">
-            <div className="px-3 py-0.5 bg-slate-900 border-2 border-b-0 border-[#090d16] font-pixel text-[10px] sm:text-xs text-amber-300 tracking-wider shadow-[0_2px_0_#090d16]">
-              {hudState.clockText}
-            </div>
-            {isTrainingMode ? (
-              <div className="flex items-center gap-2.5 bg-slate-800/95 border-2 border-[#090d16] px-3 py-0.5 shadow-[0_3px_0_#090d16] tabular-nums">
-                <div className="flex items-center gap-1.5">
-                  <canvas ref={homeJerseyRef} width={36} height={36} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
-                  <canvas ref={homeCrestRef} width={48} height={48} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
-                  <span className="font-pixel text-[11px] sm:text-sm text-white drop-shadow-[0_1px_0_#000]">
-                    {config.homeTeam.abbr}
-                  </span>
-                </div>
-                <div className="px-2.5 py-0.5 bg-emerald-700 border-2 border-[#090d16] font-pixel text-xs sm:text-sm text-white">
-                  GOLS {hudState.homeScore}
-                </div>
-                <div className="font-pixel text-[10px] sm:text-xs text-amber-300">
-                  CHUTES {hudState.homeShots}
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center bg-slate-800/95 border-2 border-[#090d16] px-2 py-0.5 shadow-[0_3px_0_#090d16] tabular-nums">
-                <div className="flex items-center gap-1.5 pl-1 pr-2">
-                  <canvas ref={homeJerseyRef} width={36} height={36} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
-                  <canvas ref={homeCrestRef} width={48} height={48} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
-                  <span className="font-pixel text-[11px] sm:text-sm text-white drop-shadow-[0_1px_0_#000]">
-                    {config.homeTeam.abbr}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5 px-3 py-0.5 bg-[#991b1b] border-2 border-[#090d16] font-pixel text-sm sm:text-base text-white drop-shadow-[0_1px_0_#000]">
-                  <span>{hudState.homeScore}</span>
-                  <span className="text-amber-300">:</span>
-                  <span>{hudState.awayScore}</span>
-                </div>
-
-                <div className="flex items-center gap-1.5 pr-1 pl-2">
-                  <span className="font-pixel text-[11px] sm:text-sm text-white drop-shadow-[0_1px_0_#000]">
-                    {config.awayTeam.abbr}
-                  </span>
-                  <canvas ref={awayCrestRef} width={48} height={48} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
-                  <canvas ref={awayJerseyRef} width={36} height={36} className="pixelated w-5 h-5 sm:w-6 sm:h-6" />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Top-Right TV Watermark & Controls */}
-          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto mt-12 sm:mt-14 lg:mt-0">
+          {/* Top-Right TV Broadcast Bug & Controls */}
+          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto">
             {isReplay ? (
-              <div className="flex items-center gap-2 bg-rose-600/95 border-2 border-white/40 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] font-pixel text-white shadow-lg">
-                <span>BRFC ● REPLAY</span>
+              <div className="flex items-center gap-2 bg-rose-600/95 border border-white/30 rounded px-2.5 py-1 text-[11px] font-display italic font-black uppercase text-white shadow-lg">
+                <span>BRFC 26 · REPLAY</span>
               </div>
             ) : (
-              <div className="hidden xl:block text-[10px] font-bold text-slate-200 bg-slate-950/85 border-2 border-slate-900 rounded-lg px-2.5 py-1">
+              <div className="hidden xl:block text-[10px] font-bold text-slate-300 bg-[#0b1019]/85 border border-white/10 rounded px-2.5 py-1">
                 {`${DIFFICULTIES[config.difficulty].label} · ${WEATHER_LABELS[weather]}`}
               </div>
             )}
@@ -4962,7 +5923,7 @@ export const MatchCanvas: React.FC<Props> = ({
                 onClick={() => {
                   skipReplayRef.current = true;
                 }}
-                className="min-h-[34px] px-2.5 rounded-lg border-2 border-slate-950 bg-amber-400 text-[11px] font-extrabold text-slate-950 cursor-pointer shadow"
+                className="min-h-[32px] px-3 rounded bg-amber-400 hover:bg-amber-300 text-[11px] font-black text-slate-950 cursor-pointer shadow"
               >
                 Pular
               </button>
@@ -4970,17 +5931,17 @@ export const MatchCanvas: React.FC<Props> = ({
             <button
               type="button"
               onClick={cycleCameraZoom}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-amber-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="min-h-[32px] px-2.5 rounded border border-white/15 bg-[#0b1019]/90 text-[10px] sm:text-[11px] font-bold text-emerald-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               Zoom: {ZOOM_LABELS[cameraZoom]}
             </button>
             <button
               type="button"
               onClick={() => setShowTouchControls((v) => !v)}
-              className={`min-h-[32px] px-2 rounded-lg border-2 text-[10px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+              className={`min-h-[32px] px-2.5 rounded border text-[10px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                 showTouchControls
-                  ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
-                  : 'border-slate-900 bg-slate-950/90 text-slate-300 hover:bg-slate-800'
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  : 'border-white/15 bg-[#0b1019]/90 text-slate-300 hover:bg-slate-800'
               }`}
             >
               {showTouchControls ? 'Touch: ON' : 'Touch: OFF'}
@@ -4988,21 +5949,21 @@ export const MatchCanvas: React.FC<Props> = ({
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden sm:inline-flex items-center whitespace-nowrap"
+              className="min-h-[32px] px-2.5 rounded border border-white/15 bg-[#0b1019]/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden sm:inline-flex items-center whitespace-nowrap"
             >
               {isFullscreen ? 'Janela' : 'Tela Cheia'}
             </button>
             <button
               type="button"
               onClick={() => setVoiceOn(Narrator.setVoiceEnabled(!Narrator.isVoiceEnabled()))}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden md:inline-flex items-center whitespace-nowrap"
+              className="min-h-[32px] px-2.5 rounded border border-white/15 bg-[#0b1019]/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer hidden md:inline-flex items-center whitespace-nowrap"
             >
               {voiceOn ? 'Voz: ON' : 'Voz: OFF'}
             </button>
             <button
               type="button"
               onClick={() => setMuted(AudioFX.setMuted(!AudioFX.isMuted()))}
-              className="min-h-[32px] px-2 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="min-h-[32px] px-2.5 rounded border border-white/15 bg-[#0b1019]/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               {muted ? 'Mudo' : 'Som'}
             </button>
@@ -5012,14 +5973,14 @@ export const MatchCanvas: React.FC<Props> = ({
                 setPauseTab('menu');
                 setPaused((p) => !p);
               }}
-              className="min-h-[32px] px-2.5 rounded-lg border-2 border-slate-900 bg-slate-950/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer"
+              className="min-h-[32px] px-3 rounded border border-white/15 bg-[#0b1019]/90 text-[10px] sm:text-[11px] font-bold text-slate-100 hover:bg-slate-800 cursor-pointer"
             >
               Pausa
             </button>
           </div>
         </div>
 
-        {/* Bottom Pixel Cup Soccer Strip: Responsive for Mobile Touch & Desktop */}
+        {/* Bottom FIFA Corner Nameplates & Translucent Radar */}
         <div
           className={`flex items-end gap-2 sm:gap-4 ${
             showTouchControls ? 'justify-center pb-1 sm:pb-0' : 'justify-between'
@@ -5028,55 +5989,47 @@ export const MatchCanvas: React.FC<Props> = ({
           <div
             className={`${
               showTouchControls ? 'hidden lg:flex' : 'flex'
-            } flex-col gap-1 bg-slate-950/90 border-2 border-[#090d16] px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-[0_3px_0_#090d16]`}
+            } flex-col gap-1 bg-[#0b1019]/90 border border-white/10 border-b-2 border-b-emerald-400 rounded-sm px-2.5 py-1.5 shadow-xl min-w-[140px] sm:min-w-[175px]`}
           >
-            <div className="flex items-center gap-1.5">
-              <div className="grid grid-cols-8 gap-0.5 w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
-                {Array.from({ length: 8 }).map((_, idx) => {
-                  const active = hudState.p1Power >= (idx + 1) * 12.5;
-                  return (
-                    <span
-                      key={idx}
-                      className={
-                        active
-                          ? idx >= 6
-                            ? 'bg-rose-500'
-                            : idx >= 4
-                            ? 'bg-amber-400'
-                            : 'bg-emerald-400'
-                          : 'bg-slate-700/60'
-                      }
-                    />
-                  );
-                })}
-              </div>
-              <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300">CHUTE</span>
+            <div className="flex items-center justify-between gap-2 font-display italic text-xs sm:text-sm font-black text-white tracking-wide tabular-nums">
+              <span className="truncate max-w-[125px] sm:max-w-none">
+                #{hudState.p1Num} {hudState.p1Name.toUpperCase()}
+              </span>
+              <span className="text-emerald-400 text-[11px]">{hudState.p1Role}</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <div className="w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
-                <div className="h-full bg-cyan-400 transition-all duration-75" style={{ width: `${hudState.p1Stamina}%` }} />
+              <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    hudState.p1Power > 70 ? 'bg-rose-500' : hudState.p1Power > 40 ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                  style={{ width: `${hudState.p1Power}%` }}
+                />
               </div>
-              <span className="font-pixel text-[8px] sm:text-[9px] text-cyan-300">FÔLEGO</span>
+              <span className="text-[9px] font-bold text-amber-300 w-9 text-right">CHUTE</span>
             </div>
-            <div className="font-pixel text-[9px] sm:text-xs text-white tracking-wide drop-shadow-[0_1px_0_#000] tabular-nums truncate max-w-[125px] sm:max-w-none">
-              {hudState.p1Num}. {hudState.p1Name.toUpperCase()} <span className="text-cyan-300">.{hudState.p1Role.slice(0, 2)}</span>
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div className="h-full bg-emerald-400 transition-all duration-75" style={{ width: `${hudState.p1Stamina}%` }} />
+              </div>
+              <span className="text-[9px] font-bold text-slate-300 w-9 text-right">FÔLEGO</span>
             </div>
           </div>
 
           <div className="flex flex-col items-center gap-1">
             {showTouchControls && (
-              <div className="lg:hidden flex items-center gap-2 bg-slate-950/88 border-2 border-[#090d16] px-2 py-0.5 text-[9px] font-pixel text-white tabular-nums">
-                <span className="text-cyan-300 truncate max-w-[78px]">
+              <div className="lg:hidden flex items-center gap-2 bg-[#0b1019]/90 border border-white/15 rounded px-2 py-0.5 text-[10px] font-display font-bold text-white tabular-nums">
+                <span className="text-emerald-300 truncate max-w-[82px]">
                   {isOnlineGuestMode ? hudState.p2Name : hudState.p1Name}
                 </span>
-                <div className="w-12 h-2 bg-slate-900 border border-[#090d16]">
+                <div className="w-14 h-1.5 bg-slate-800 rounded-full overflow-hidden">
                   {(() => {
                     const mPow = isOnlineGuestMode ? hudState.p2Power : hudState.p1Power;
                     const mStam = isOnlineGuestMode ? hudState.p2Stamina : hudState.p1Stamina;
                     return (
                       <div
                         className={`h-full transition-all duration-75 ${
-                          mPow > 65 ? 'bg-rose-500' : mPow > 10 ? 'bg-amber-400' : 'bg-cyan-400'
+                          mPow > 65 ? 'bg-rose-500' : mPow > 10 ? 'bg-amber-400' : 'bg-emerald-400'
                         }`}
                         style={{ width: `${mPow > 0 ? mPow : mStam}%` }}
                       />
@@ -5087,65 +6040,224 @@ export const MatchCanvas: React.FC<Props> = ({
             )}
             <canvas
               ref={radarRef}
-              width={160}
-              height={76}
-              className={`pixelated border-2 border-slate-100/80 bg-emerald-900 shadow-[0_3px_0_#090d16] ${
+              width={78}
+              height={140}
+              className={`border border-white/25 bg-emerald-950/60 opacity-80 rounded-sm shadow-lg ${
                 showTouchControls
-                  ? 'w-[94px] h-[44px] sm:w-[144px] sm:h-[68px] lg:w-[196px] lg:h-[92px]'
-                  : 'w-[116px] h-[55px] sm:w-[196px] sm:h-[92px]'
+                  ? 'w-[40px] h-[72px] sm:w-[54px] sm:h-[96px] lg:w-[64px] lg:h-[114px]'
+                  : 'w-[44px] h-[78px] sm:w-[64px] sm:h-[114px]'
               }`}
             />
           </div>
 
-          {!isTrainingMode ? (
+          {!isTrainingMode && (
             <div
               className={`${
                 showTouchControls ? 'hidden lg:flex' : 'flex'
-              } flex-col items-end gap-1 bg-slate-950/90 border-2 border-[#090d16] px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-[0_3px_0_#090d16]`}
+              } flex-col items-end gap-1 bg-[#0b1019]/90 border border-white/10 border-b-2 border-b-rose-400 rounded-sm px-2.5 py-1.5 shadow-xl min-w-[140px] sm:min-w-[175px]`}
             >
-              <div className="flex items-center gap-1.5">
-                <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300">CHUTE</span>
-                <div className="grid grid-cols-8 gap-0.5 w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
-                  {Array.from({ length: 8 }).map((_, idx) => {
-                    const active = hudState.p2Power >= (idx + 1) * 12.5;
-                    return (
-                      <span
-                        key={idx}
-                        className={
-                          active
-                            ? idx >= 6
-                              ? 'bg-rose-500'
-                              : idx >= 4
-                              ? 'bg-amber-400'
-                              : 'bg-emerald-400'
-                            : 'bg-slate-700/60'
-                        }
-                      />
-                    );
-                  })}
+              <div className="flex items-center justify-between gap-2 w-full font-display italic text-xs sm:text-sm font-black text-white tracking-wide tabular-nums">
+                <span className="text-rose-400 text-[11px]">{hudState.p2Role}</span>
+                <span className="truncate max-w-[125px] sm:max-w-none">
+                  {hudState.p2Name.toUpperCase()} #{hudState.p2Num}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 w-full">
+                <span className="text-[9px] font-bold text-amber-300 w-9">CHUTE</span>
+                <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-75 ${
+                      hudState.p2Power > 70 ? 'bg-rose-500' : hudState.p2Power > 40 ? 'bg-amber-400' : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${hudState.p2Power}%` }}
+                  />
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-pixel text-[8px] sm:text-[9px] text-rose-300">FÔLEGO</span>
-                <div className="w-16 sm:w-28 h-2.5 bg-slate-900 p-0.5 border border-[#090d16]">
+              <div className="flex items-center gap-1.5 w-full">
+                <span className="text-[9px] font-bold text-slate-300 w-9">FÔLEGO</span>
+                <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
                   <div className="h-full bg-rose-400 transition-all duration-75" style={{ width: `${hudState.p2Stamina}%` }} />
                 </div>
               </div>
-              <div className="font-pixel text-[9px] sm:text-xs text-white tracking-wide drop-shadow-[0_1px_0_#000] tabular-nums truncate max-w-[125px] sm:max-w-none">
-                {hudState.p2Num}. {hudState.p2Name.toUpperCase()} <span className="text-rose-300">.{hudState.p2Role.slice(0, 2)}</span>
-              </div>
-            </div>
-          ) : (
-            <div className="hidden lg:flex flex-col items-end gap-1 bg-slate-950/90 border-2 border-[#090d16] px-2.5 py-1.5 shadow-[0_3px_0_#090d16] font-pixel text-[9px] text-emerald-300">
-              <span>ARENA SOLO</span>
-              <span className="text-slate-300">R: RESET · L: CAVAR · K: CHUTE</span>
             </div>
           )}
         </div>
       </div>
 
+      {/* Playable Key Highlight Banner (Non-blocking broadcast cue) */}
+      {isHighlightsMode && !simUi.active && simUi.highlightBanner && !paused && !isReplay && (
+        <div className="absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 w-full max-w-md flex justify-center">
+          <div
+            className={`px-4 py-2 rounded-lg border shadow-2xl backdrop-blur-md text-center ${
+              simUi.highlightBanner.isDefense
+                ? 'bg-rose-950/90 border-rose-400/50 text-white'
+                : 'bg-[#0b121e]/92 border-emerald-400/60 text-white'
+            }`}
+          >
+            <div className="font-display italic text-sm sm:text-base font-black tracking-wide text-amber-300">
+              {simUi.highlightBanner.title}
+            </div>
+            <div className="text-[11px] font-semibold text-slate-200">
+              {simUi.highlightBanner.subtitle}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* World Soccer Champs Style Live Match Simulation Overlay */}
+      {isHighlightsMode && simUi.active && !paused && (
+        <div className="absolute inset-0 bg-[#060b14]/88 backdrop-blur-sm z-20 flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-[#0c1422]/96 border border-white/15 rounded-xl p-4 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div className="font-display italic text-xs sm:text-sm font-black uppercase tracking-wider text-emerald-400">
+                BRFC 26 · Simulação ao Vivo · Melhores Momentos
+              </div>
+              <div className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-display italic text-sm font-black tabular-nums">
+                {simUi.halftimePaused ? 'INTERVALO 45\'' : `${simUi.minute}'`}
+              </div>
+            </div>
+
+            {/* Scoreboard */}
+            <div className="flex items-center justify-between gap-2 sm:gap-4 bg-[#070b12] border border-white/10 rounded-xl p-3 sm:p-4">
+              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                <ClubCrest team={config.homeTeam} className="w-9 h-9 sm:w-11 sm:h-11 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-display text-sm sm:text-lg font-black text-white truncate">
+                    {config.homeTeam.name}
+                  </div>
+                  <div className="text-[11px] font-semibold text-emerald-400">
+                    OVR {config.homeTeam.ovr} · {formation}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-1.5 bg-slate-900/90 border border-white/10 rounded-lg font-display text-2xl sm:text-4xl font-black text-white tabular-nums shrink-0">
+                <span>{hudState.homeScore}</span>
+                <span className="text-slate-500 text-lg sm:text-2xl">x</span>
+                <span>{hudState.awayScore}</span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 flex-1 min-w-0 text-right">
+                <div className="min-w-0">
+                  <div className="font-display text-sm sm:text-lg font-black text-white truncate">
+                    {config.awayTeam.name}
+                  </div>
+                  <div className="text-[11px] font-semibold text-rose-400">
+                    OVR {config.awayTeam.ovr}
+                  </div>
+                </div>
+                <ClubCrest team={config.awayTeam} className="w-9 h-9 sm:w-11 sm:h-11 shrink-0" />
+              </div>
+            </div>
+
+            {/* Momentum & Progress Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-300 tabular-nums">
+                <span>Domínio {config.homeTeam.abbr} ({simUi.homeMomentum}%)</span>
+                <span>Tempo {simUi.minute}&apos; / 90&apos;</span>
+                <span>Domínio {config.awayTeam.abbr} ({100 - simUi.homeMomentum}%)</span>
+              </div>
+              <div className="h-2.5 w-full bg-rose-500/80 rounded-full overflow-hidden flex border border-white/10">
+                <div
+                  className="h-full bg-emerald-400 transition-all duration-300"
+                  style={{ width: `${simUi.homeMomentum}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Live Match Event Ticker */}
+            <div className="bg-[#070b12] border border-white/10 rounded-xl p-3 max-h-40 overflow-y-auto space-y-1.5">
+              {simUi.events.map((ev) => (
+                <div
+                  key={ev.id}
+                  className={`flex items-center gap-2 text-xs px-2.5 py-1.5 rounded border ${
+                    ev.side === 'home'
+                      ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-100'
+                      : ev.side === 'away'
+                      ? 'bg-rose-950/35 border-rose-500/25 text-rose-100'
+                      : 'bg-slate-900/70 border-white/5 text-slate-300'
+                  }`}
+                >
+                  <span className="font-mono font-bold text-amber-300 w-7 shrink-0">{ev.minute}&apos;</span>
+                  <span className="shrink-0">{ev.icon}</span>
+                  <span className="font-medium truncate">{ev.text}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Simulation Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {simUi.halftimePaused ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPauseTab('squad');
+                      setPaused(true);
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-extrabold text-white cursor-pointer"
+                  >
+                    Substituições &amp; Tática
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      simHalftimeResumeRef.current = true;
+                    }}
+                    className="flex-1 sm:flex-none min-h-[42px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs sm:text-sm font-black text-white cursor-pointer shadow-lg"
+                  >
+                    Iniciar 2º Tempo →
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextSpeed = simSpeedRef.current === 1 ? 2 : 1;
+                        simSpeedRef.current = nextSpeed;
+                        setSimUi((prev) => ({ ...prev, speed: nextSpeed }));
+                      }}
+                      className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold cursor-pointer ${
+                        simUi.speed === 2
+                          ? 'bg-amber-400 text-slate-950 border-amber-300'
+                          : 'bg-slate-800 text-slate-100 border-white/15 hover:bg-slate-700'
+                      }`}
+                    >
+                      Velocidade: {simUi.speed}x
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPauseTab('squad');
+                        setPaused(true);
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer"
+                    >
+                      Elenco
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      simFastForwardRef.current = true;
+                      setSimUi((prev) => ({ ...prev, fastSim: true }));
+                    }}
+                    className="min-h-[40px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-amber-400/35 text-xs font-extrabold text-amber-300 cursor-pointer"
+                  >
+                    Simular Resto
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Virtual Touch Gamepad for Mobile / Tablet */}
-      {showTouchControls && !paused && !isPreMatch && !isReplay && (
+      {showTouchControls && !paused && !isPreMatch && !isReplay && !simUi.active && (
         <MobileControls
           touchRef={touchInputRef}
           hasBall={hudState.p1HasBall}
@@ -5163,11 +6275,11 @@ export const MatchCanvas: React.FC<Props> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl bg-slate-950/95 border border-amber-400/35 rounded-2xl p-4 sm:p-6 space-y-3 sm:space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto"
+            className="w-full max-w-2xl bg-[#0d131d]/95 border border-white/15 rounded-lg p-4 sm:p-6 space-y-3 sm:space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="font-display text-xs font-extrabold uppercase tracking-wider text-amber-400">
-                BRFC · Escalações Confirmadas
+              <span className="font-display italic text-sm font-black uppercase tracking-wider text-emerald-400">
+                BRFC 26 · Dia de Jogo · Escalações Oficiais
               </span>
               <span className="text-xs font-semibold text-slate-300">{WEATHER_LABELS[weather]}</span>
             </div>
@@ -5295,12 +6407,12 @@ export const MatchCanvas: React.FC<Props> = ({
               </div>
 
               <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2 text-xs text-slate-300">
-                <div className="font-display font-extrabold text-white uppercase mb-1">Comandos da Partida</div>
+                <div className="font-display font-extrabold text-white uppercase mb-1">Comandos da Partida (Gol à Frente)</div>
                 <div>
-                  <strong className="text-cyan-300">Mobile (Touch):</strong> Analógico esquerdo para mover/correr · Botões à direita para Chute, Passe, Enfiada, Cruzamento e Cortar
+                  <strong className="text-emerald-300">Mouse / Toque no Campo (WSC):</strong> Toque no campo p/ passar · Arraste p/ cima p/ chutar (faça arco p/ efeito/curva!) · Arraste sem a bola p/ conduzir
                 </div>
                 <div>
-                  <strong className="text-amber-400">Teclado:</strong> WASD/Setas Mover · Shift/Q Trocar/Sprint · J Passe · H Enfiada · L Cruzamento/Levantar · C/E Cortar · Espaço/K Chute (aperte com a bola no ar p/ Bicicleta/Peixinho!)
+                  <strong className="text-amber-400">Teclado:</strong> W/↑ Avança ao Gol · S/↓ Recua · A/D Esquerda/Direita · J Passe · H Enfiada · L Cruzamento · Espaço/K Chute · Shift/Q Trocar/Sprint
                 </div>
               </div>
             </div>

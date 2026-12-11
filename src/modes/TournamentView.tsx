@@ -6,11 +6,10 @@ import {
   findAnyTeamById,
   getAllLeagues,
   getAllTeams,
-  getCustomTournaments,
   getGameSettings,
   subscribeCustomStudio
 } from '../data/customStudio';
-import { CustomTournamentSpec, DifficultyId, MatchConfig, MatchResult, TeamSpec } from '../types';
+import { DifficultyId, MatchConfig, MatchResult, TeamSpec } from '../types';
 
 type CompKind = 'league' | 'knockout16' | 'knockout8' | 'worldcup';
 
@@ -74,8 +73,6 @@ interface ScorerEntry {
 
 interface Props {
   defaultDifficulty?: DifficultyId;
-  initialCustomTournament?: CustomTournamentSpec | null;
-  onOpenStudio?: () => void;
   onStartMatch: (cfg: MatchConfig, onComplete: (res: MatchResult) => void) => void;
   onBack: () => void;
 }
@@ -191,8 +188,6 @@ function pairIntoKnockout(teams: TeamSpec[]): Fixture[] {
 
 export const TournamentView: React.FC<Props> = ({
   defaultDifficulty = 'amador',
-  initialCustomTournament = null,
-  onOpenStudio,
   onStartMatch,
   onBack
 }) => {
@@ -201,16 +196,12 @@ export const TournamentView: React.FC<Props> = ({
 
   const allTeams = useMemo(() => getAllTeams(), [studioTick]);
   const clubLeagues = useMemo(() => getAllLeagues().filter((l) => !l.isNational), [studioTick]);
-  const customTournaments = useMemo(() => getCustomTournaments(), [studioTick]);
 
-  const [compCategory, setCompCategory] = useState<'league' | 'cup' | 'custom'>(
-    initialCustomTournament ? 'custom' : 'league'
-  );
+  const [compCategory, setCompCategory] = useState<'league' | 'cup'>('league');
   const [selectedLeagueId, setSelectedLeagueId] = useState<string>('brasileirao');
   const [selectedCupId, setSelectedCupId] = useState<string>('libertadores');
-  const [selectedCustomId, setSelectedCustomId] = useState<string>(initialCustomTournament?.id || '');
   const [difficulty, setDifficulty] = useState<DifficultyId>(defaultDifficulty);
-  const [userTeamId, setUserTeamId] = useState<string>(initialCustomTournament?.teamIds[0] || 'flamengo');
+  const [userTeamId, setUserTeamId] = useState<string>('flamengo');
   const [started, setStarted] = useState(false);
   const [crestPickerOpen, setCrestPickerOpen] = useState(false);
 
@@ -231,32 +222,9 @@ export const TournamentView: React.FC<Props> = ({
     if (!started) setDifficulty(defaultDifficulty);
   }, [defaultDifficulty, started]);
 
-  useEffect(() => {
-    if (initialCustomTournament) {
-      setCompCategory('custom');
-      setSelectedCustomId(initialCustomTournament.id);
-      if (initialCustomTournament.teamIds[0]) setUserTeamId(initialCustomTournament.teamIds[0]);
-      setStarted(false);
-    }
-  }, [initialCustomTournament]);
-
-  const selectedCustom = useMemo(() => {
-    if (compCategory !== 'custom') return null;
-    return customTournaments.find((c) => c.id === selectedCustomId) || customTournaments[0] || null;
-  }, [compCategory, customTournaments, selectedCustomId]);
-
-  const compId = compCategory === 'league' ? selectedLeagueId : compCategory === 'cup' ? selectedCupId : selectedCustom?.id || 'custom';
+  const compId = compCategory === 'league' ? selectedLeagueId : selectedCupId;
 
   const compMeta: CompMeta = useMemo(() => {
-    if (compCategory === 'custom' && selectedCustom) {
-      return {
-        id: selectedCustom.id,
-        name: selectedCustom.name,
-        subtitle: `${selectedCustom.teamIds.length} clubes · ${selectedCustom.format === 'league' ? 'Pontos corridos' : 'Mata-mata'} · ${selectedCustom.squadSize}v${selectedCustom.squadSize}`,
-        format: selectedCustom.format === 'league' ? 'league' : selectedCustom.teamIds.length > 8 ? 'knockout16' : 'knockout8',
-        badgeColor: 'from-amber-950/80 to-slate-900 border-amber-400/50'
-      };
-    }
     if (compCategory === 'cup') {
       return CUP_COMPETITIONS.find((c) => c.id === selectedCupId) || CUP_COMPETITIONS[0];
     }
@@ -264,19 +232,13 @@ export const TournamentView: React.FC<Props> = ({
     return {
       id: lg.id,
       name: lg.name,
-      subtitle: 'Pontos corridos com clubes oficiais e editados',
+      subtitle: 'Pontos corridos com clubes oficiais',
       format: 'league',
       badgeColor: 'from-emerald-950/80 to-slate-900 border-emerald-400/50'
     };
-  }, [compCategory, selectedLeagueId, selectedCupId, selectedCustom, clubLeagues]);
+  }, [compCategory, selectedLeagueId, selectedCupId, clubLeagues]);
 
   const compTeams = useMemo(() => {
-    if (compCategory === 'custom' && selectedCustom) {
-      const list = selectedCustom.teamIds
-        .map((id) => findAnyTeamById(id))
-        .filter((t): t is TeamSpec => Boolean(t));
-      if (list.length >= 2) return list;
-    }
     if (compId === 'copabrasil') return allTeams.filter((t) => t.leagueId === 'brasileirao' || t.leagueId === 'br_b');
     if (compId === 'libertadores') {
       return allTeams.filter((t) =>
@@ -286,7 +248,7 @@ export const TournamentView: React.FC<Props> = ({
     if (compId === 'copamundo') return allTeams.filter((t) => t.leagueId === 'selecoes');
     const byLeague = allTeams.filter((t) => t.leagueId === compId);
     return byLeague.length >= 2 ? byLeague : allTeams.filter((t) => t.leagueId === 'brasileirao');
-  }, [compCategory, selectedCustom, compId, allTeams]);
+  }, [compId, allTeams]);
 
   const userTeam = compTeams.find((t) => t.id === userTeamId) || compTeams[0];
 
@@ -468,7 +430,7 @@ export const TournamentView: React.FC<Props> = ({
     const clash = isKitClash(userTeam, oppTeam);
 
     const gs = getGameSettings();
-    const squadSize = compCategory === 'custom' && selectedCustom ? selectedCustom.squadSize : gs.squadSize;
+    const squadSize = gs.squadSize;
     onStartMatch(
       {
         mode: 'tournament',
@@ -663,18 +625,18 @@ export const TournamentView: React.FC<Props> = ({
 
   if (!started) {
     return (
-      <div className="w-full max-w-5xl mx-auto bg-slate-950/92 backdrop-blur-xl border border-emerald-400/30 rounded-2xl p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
+      <div className="w-full max-w-5xl mx-auto bg-[#0d131d]/95 backdrop-blur-xl border border-white/15 rounded-lg p-6 space-y-5 shadow-2xl max-h-[94vh] overflow-y-auto">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
           <div>
-            <h2 className="font-display text-2xl font-black bg-gradient-to-r from-amber-300 via-emerald-300 to-cyan-300 bg-clip-text text-transparent tracking-tight uppercase">
+            <h2 className="font-display italic text-3xl font-black text-white tracking-tight uppercase">
               Torneios &amp; Copas Oficiais
             </h2>
-            <p className="text-xs text-slate-300">27 Ligas Nacionais e Europeias (20 clubes cada) + Copas Continentais e Mundial</p>
+            <p className="text-xs text-slate-300">{clubLeagues.length} Ligas Nacionais e Europeias + Copas Continentais e Mundial</p>
           </div>
           <button
             type="button"
             onClick={onBack}
-            className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white cursor-pointer"
+            className="min-h-[40px] px-4 rounded bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white cursor-pointer"
           >
             Voltar
           </button>
@@ -688,9 +650,9 @@ export const TournamentView: React.FC<Props> = ({
               const first = allTeams.find((t) => t.leagueId === selectedLeagueId);
               if (first) setUserTeamId(first.id);
             }}
-            className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
+            className={`min-h-[40px] px-4 rounded border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
               compCategory === 'league'
-                ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 border-emerald-300'
+                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
                 : 'bg-slate-900 text-slate-300 border-white/15 hover:border-white/30'
             }`}
           >
@@ -706,76 +668,17 @@ export const TournamentView: React.FC<Props> = ({
                   : allTeams.find((t) => t.leagueId === 'brasileirao');
               if (first) setUserTeamId(first.id);
             }}
-            className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
+            className={`min-h-[40px] px-4 rounded border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
               compCategory === 'cup'
-                ? 'bg-gradient-to-r from-amber-400 to-rose-400 text-slate-950 border-amber-300'
+                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
                 : 'bg-slate-900 text-slate-300 border-white/15 hover:border-white/30'
             }`}
           >
             Copas &amp; Mata-Mata (3)
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCompCategory('custom');
-              const target = customTournaments.find((c) => c.id === selectedCustomId) || customTournaments[0];
-              if (target) {
-                setSelectedCustomId(target.id);
-                if (target.teamIds[0]) setUserTeamId(target.teamIds[0]);
-              }
-            }}
-            className={`min-h-[40px] px-4 rounded-xl border text-xs font-extrabold uppercase tracking-wider cursor-pointer transition ${
-              compCategory === 'custom'
-                ? 'bg-amber-400 text-slate-950 border-amber-300'
-                : 'bg-slate-900 text-slate-300 border-white/15 hover:border-white/30'
-            }`}
-          >
-            Torneios Próprios ({customTournaments.length})
-          </button>
         </div>
 
-        {compCategory === 'custom' ? (
-          <div className="bg-slate-900/80 border border-amber-400/25 rounded-xl p-4 space-y-3">
-            {customTournaments.length === 0 ? (
-              <div className="text-center py-4 space-y-2.5">
-                <div className="text-sm font-bold text-slate-200">Nenhum torneio personalizado criado ainda.</div>
-                <p className="text-xs text-slate-400">Crie ligas ou copas com seus clubes e times do Estúdio!</p>
-                {onOpenStudio && (
-                  <button
-                    type="button"
-                    onClick={onOpenStudio}
-                    className="min-h-[38px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-black text-slate-950 cursor-pointer"
-                  >
-                    Abrir Estúdio de Torneios →
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {customTournaments.map((ct) => (
-                  <button
-                    key={ct.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCustomId(ct.id);
-                      if (ct.teamIds[0]) setUserTeamId(ct.teamIds[0]);
-                    }}
-                    className={`p-3 rounded-xl border text-left cursor-pointer transition ${
-                      selectedCustom?.id === ct.id
-                        ? 'bg-amber-950/50 border-amber-400 text-white'
-                        : 'bg-slate-950/90 border-white/10 text-slate-300 hover:border-amber-400/50'
-                    }`}
-                  >
-                    <div className="font-display text-sm font-black truncate">{ct.name}</div>
-                    <div className="text-[11px] text-amber-300 font-mono mt-0.5">
-                      {ct.teamIds.length} times · {ct.format === 'league' ? 'Liga' : 'Mata-Mata'} · {ct.squadSize}v{ct.squadSize}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : compCategory === 'league' ? (
+        {compCategory === 'league' ? (
           <div className="bg-slate-900/80 border border-emerald-400/25 rounded-xl p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">

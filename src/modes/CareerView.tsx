@@ -824,12 +824,12 @@ export const CareerView: React.FC<Props> = ({
     const customPreview: PlayerSpec = buildCustomProspect(58);
 
     return (
-      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+      <div className="w-full min-h-full bg-[#080b10]/96 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
         <div className="w-full max-w-7xl mx-auto space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
             <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-black text-amber-400 tracking-tight uppercase">Modo Carreira</h2>
-              <p className="text-xs sm:text-sm text-slate-400">Gerencie elenco, salários e contratações como Treinador ou evolua seu próprio Craque</p>
+              <h2 className="font-display italic text-3xl sm:text-4xl font-black text-white tracking-tight uppercase">Modo Carreira</h2>
+              <p className="text-xs sm:text-sm text-slate-400">Gerencie elenco, diretoria e transferências como Treinador ou evolua seu próprio Craque</p>
             </div>
             <div className="flex items-center gap-2">
               {onToggleFullscreen && (
@@ -1800,14 +1800,14 @@ export const CareerView: React.FC<Props> = ({
       .slice(0, 8);
 
     return (
-      <div className="w-full min-h-full bg-[#071117]/95 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
+      <div className="w-full min-h-full bg-[#080b10]/96 backdrop-blur-xl p-4 sm:p-8 flex flex-col justify-start">
         <div className="w-full max-w-7xl mx-auto space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
             <div className="flex items-center gap-3">
               <ClubCrest team={club} className="w-9 h-9" />
               <div>
-                <h2 className="font-display text-lg sm:text-xl font-black text-white tracking-tight">
-                  Carreira Treinador · {club.name} <span className="text-amber-400">T{managerSave.season}</span>
+                <h2 className="font-display italic text-xl sm:text-2xl font-black uppercase text-white tracking-tight">
+                  Carreira Treinador · {club.name} <span className="text-emerald-400">T{managerSave.season}</span>
                 </h2>
                 <p className="text-xs text-slate-400 tabular-nums">
                   Caixa: <strong className="text-emerald-400">R$ {managerSave.budget}M</strong> · Diretoria:{' '}

@@ -131,6 +131,7 @@ export interface OnlineGuestInput {
 
 export type SquadFormat = 5 | 6;
 export type CameraZoomMode = 'close' | 'normal' | 'wide';
+export type MatchPlayFormat = 'highlights' | 'full';
 
 export type PlayerAction =
   | 'idle'
@@ -240,6 +241,7 @@ export interface MatchConfig {
   matchDurationSec?: number;
   squadSize?: SquadFormat;
   cameraZoom?: CameraZoomMode;
+  matchFormat?: MatchPlayFormat;
   lockedPlayerSlot?: number; // for Player Career
   customPlayer?: PlayerSpec;
   onlineBridge?: OnlineBridge;

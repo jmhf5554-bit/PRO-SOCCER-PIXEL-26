@@ -16,14 +16,13 @@ import {
 import { MatchCanvas } from './game/MatchCanvas';
 import { CareerView } from './modes/CareerView';
 import { OnlineAuthSession, OnlineView, OnlineViewTab } from './modes/OnlineView';
-import { StudioView } from './modes/StudioView';
 import { TournamentView } from './modes/TournamentView';
 import {
   CameraZoomMode,
-  CustomTournamentSpec,
   DifficultyId,
   FormationId,
   MatchConfig,
+  MatchPlayFormat,
   MatchResult,
   MentalityId,
   PlayerSpec,
@@ -32,8 +31,8 @@ import {
   WeatherId
 } from './types';
 
-type Screen = 'HOME' | 'QUICK' | 'CAREER' | 'TOURNAMENT' | 'ONLINE' | 'STUDIO' | 'PLAYING' | 'RESULT';
-type HomeTab = 'INICIO' | 'MODOS' | 'ONLINE' | 'AJUSTES';
+type Screen = 'HOME' | 'QUICK' | 'CAREER' | 'TOURNAMENT' | 'ONLINE' | 'PLAYING' | 'RESULT';
+type HomeTab = 'INICIO' | 'AJUSTES';
 
 function calcTeamRatings(team: TeamSpec) {
   const gk = team.players.find((p) => p.role === 'GOL')?.ovr || team.ovr;
@@ -137,130 +136,80 @@ const BroadcastBackdrop: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const crowd = Array.from({ length: 140 }, (_, idx) => ({
-      x: (idx / 140) + Math.random() * 0.005,
-      row: idx % 4,
-      color: ['#10b981', '#facc15', '#f8fafc', '#ef4444', '#38bdf8'][idx % 5],
-      phase: Math.random() * Math.PI * 2
-    }));
-
-    const flashes = Array.from({ length: 14 }, () => ({
-      x: 0.06 + Math.random() * 0.88,
-      y: 0.1 + Math.random() * 0.14,
-      t: Math.random() * 4
-    }));
-
-    const motes = Array.from({ length: 28 }, () => ({
-      x: Math.random(),
-      y: Math.random(),
-      r: 1.5,
-      vy: 0.012 + Math.random() * 0.016,
-      vx: (Math.random() - 0.5) * 0.006,
-      a: 0.1 + Math.random() * 0.18
-    }));
-
     let raf = 0;
-    let last = performance.now();
 
     const draw = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
       const w = (canvas.width = window.innerWidth);
       const h = (canvas.height = window.innerHeight);
 
-      // Pixel Cup 16-bit deep stadium night gradient
+      // EA FC / FIFA sleek dark obsidian studio & pitch night atmosphere
       const bg = ctx.createLinearGradient(0, 0, 0, h);
-      bg.addColorStop(0, '#05131c');
-      bg.addColorStop(0.32, '#08261e');
-      bg.addColorStop(0.68, '#071b15');
-      bg.addColorStop(1, '#040a09');
+      bg.addColorStop(0, '#070a10');
+      bg.addColorStop(0.55, '#0c131d');
+      bg.addColorStop(1, '#070b11');
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
 
-      // Pixel stadium grandstands silhouette
-      const standTop = Math.floor(h * 0.11);
-      const standBot = Math.floor(h * 0.25);
-      ctx.fillStyle = 'rgba(10, 22, 30, 0.72)';
-      ctx.fillRect(0, standTop, w, standBot - standTop);
+      // Subtle architectural EA FC diagonal stadium truss planes
+      ctx.save();
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.035)';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.42, 0);
+      ctx.lineTo(w * 0.78, 0);
+      ctx.lineTo(w * 0.56, h);
+      ctx.lineTo(w * 0.22, h);
+      ctx.closePath();
+      ctx.fill();
 
-      // Animated pixel crowd dots + cheering wave
-      const waveT = now * 0.004;
-      for (const fan of crowd) {
-        const fx = Math.floor(fan.x * w);
-        const bounce = Math.sin(waveT + fan.phase + fan.x * 12) > 0.35 ? -2 : 0;
-        const fy = Math.floor(standTop + 8 + fan.row * ((standBot - standTop - 16) / 4)) + bounce;
-        ctx.fillStyle = fan.color;
-        ctx.globalAlpha = 0.28;
-        ctx.fillRect(fx, fy, 4, 4);
-      }
-      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.018)';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.68, 0);
+      ctx.lineTo(w * 0.96, 0);
+      ctx.lineTo(w * 0.74, h);
+      ctx.lineTo(w * 0.5, h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
 
-      // Camera flashbulbs in stands
-      for (const fl of flashes) {
-        fl.t -= dt;
-        if (fl.t <= 0) {
-          fl.t = 1.6 + Math.random() * 3.8;
-          fl.x = 0.05 + Math.random() * 0.9;
-        }
-        if (fl.t > 1.48 && fl.t < 1.62) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-          ctx.fillRect(Math.floor(fl.x * w), Math.floor(fl.y * h), 4, 4);
-        }
-      }
-
-      // LED perimeter strip
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
-      ctx.fillRect(0, standBot, w, 4);
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
-      const ledOffset = Math.floor((now * 0.04) % 90);
-      for (let lx = -ledOffset; lx < w; lx += 90) {
-        ctx.fillRect(lx, standBot, 38, 4);
-      }
-
-      // Crisp Pixel Floodlight beams
-      const t = now * 0.00035;
-      const drawBeam = (ox: number, oy: number, angle: number, spread: number, col: string) => {
+      // Stadium floodlight volumetric glow
+      const t = now * 0.0003;
+      const drawSpot = (ox: number, oy: number, angle: number, spread: number, col: string) => {
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(ox, oy);
-        const len = Math.max(w, h) * 1.1;
+        const len = Math.max(w, h) * 1.15;
         ctx.lineTo(ox + Math.cos(angle - spread) * len, oy + Math.sin(angle - spread) * len);
         ctx.lineTo(ox + Math.cos(angle + spread) * len, oy + Math.sin(angle + spread) * len);
         ctx.closePath();
-        const g = ctx.createLinearGradient(ox, oy, ox + Math.cos(angle) * len * 0.7, oy + Math.sin(angle) * len * 0.7);
+        const g = ctx.createLinearGradient(ox, oy, ox + Math.cos(angle) * len * 0.65, oy + Math.sin(angle) * len * 0.65);
         g.addColorStop(0, col);
         g.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = g;
         ctx.fill();
         ctx.restore();
       };
-      drawBeam(w * 0.12, -16, Math.PI * 0.36 + Math.sin(t) * 0.035, 0.12, 'rgba(16, 185, 129, 0.14)');
-      drawBeam(w * 0.88, -16, Math.PI * 0.64 + Math.cos(t * 0.9) * 0.035, 0.12, 'rgba(250, 204, 21, 0.08)');
+      drawSpot(w * 0.14, -20, Math.PI * 0.36 + Math.sin(t) * 0.025, 0.14, 'rgba(16, 185, 129, 0.11)');
+      drawSpot(w * 0.86, -20, Math.PI * 0.64 + Math.cos(t * 0.85) * 0.025, 0.14, 'rgba(248, 250, 252, 0.055)');
 
-      // Mowed pitch horizon bands
-      const pitchY = Math.floor(h * 0.74);
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.04)';
-      for (let i = 0; i < 6; i += 2) {
-        const stripeX = (w / 6) * i;
-        ctx.fillRect(stripeX, pitchY, w / 6, h - pitchY);
-      }
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-      ctx.lineWidth = 2;
+      // Crisp stadium pitch perspective lines at lower horizon
+      const pitchY = Math.floor(h * 0.77);
+      const pitchGrad = ctx.createLinearGradient(0, pitchY, 0, h);
+      pitchGrad.addColorStop(0, 'rgba(16, 185, 129, 0.06)');
+      pitchGrad.addColorStop(1, 'rgba(6, 14, 18, 0.3)');
+      ctx.fillStyle = pitchGrad;
+      ctx.fillRect(0, pitchY, w, h - pitchY);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(0, pitchY);
       ctx.lineTo(w, pitchY);
       ctx.stroke();
 
-      for (const m of motes) {
-        m.y -= m.vy * dt;
-        m.x += m.vx * dt;
-        if (m.y < -0.02) {
-          m.y = 1.02;
-          m.x = Math.random();
-        }
-        ctx.fillStyle = `rgba(110, 231, 183, ${m.a})`;
-        ctx.fillRect(Math.floor(m.x * w), Math.floor(m.y * h), 3, 3);
-      }
+      // Subtle center-circle broadcast ellipse on turf horizon
+      ctx.beginPath();
+      ctx.ellipse(w * 0.5, pitchY + (h - pitchY) * 0.55, w * 0.18, (h - pitchY) * 0.28, 0, 0, Math.PI * 2);
+      ctx.stroke();
 
       raf = requestAnimationFrame(draw);
     };
@@ -320,14 +269,14 @@ export default function App() {
       const gs = getGameSettings();
       setSquadSizeState(gs.squadSize);
       setCameraZoomState(gs.cameraZoom);
+      setMatchFormatState(gs.matchFormat);
     });
   }, []);
 
   const allTeams = useMemo(() => getAllTeams(), [studioTick]);
   const allLeagues = useMemo(() => getAllLeagues(), [studioTick]);
 
-  // Quick Match / 2P / Solo Training state
-  const [quickMode, setQuickMode] = useState<'quick' | 'two_player' | 'training'>('quick');
+  // Kick Off match state
   const [difficulty, setDifficulty] = useState<DifficultyId>('amador');
   const [weather, setWeather] = useState<WeatherId>('night');
   const [formation, setFormation] = useState<FormationId>('4-3-3');
@@ -335,7 +284,7 @@ export default function App() {
   const [matchMinutes, setMatchMinutes] = useState<3 | 5 | 8>(3);
   const [squadSize, setSquadSizeState] = useState<SquadFormat>(() => getGameSettings().squadSize);
   const [cameraZoom, setCameraZoomState] = useState<CameraZoomMode>(() => getGameSettings().cameraZoom);
-  const [pendingCustomTournament, setPendingCustomTournament] = useState<CustomTournamentSpec | null>(null);
+  const [matchFormat, setMatchFormatState] = useState<MatchPlayFormat>(() => getGameSettings().matchFormat);
   const [homeTeamId, setHomeTeamId] = useState('flamengo');
   const [awayTeamId, setAwayTeamId] = useState('palmeiras');
   const [homeKitReserve, setHomeKitReserve] = useState(false);
@@ -350,6 +299,11 @@ export default function App() {
   const updateCameraZoom = (next: CameraZoomMode) => {
     saveGameSettings({ cameraZoom: next });
     setCameraZoomState(next);
+  };
+
+  const updateMatchFormat = (next: MatchPlayFormat) => {
+    saveGameSettings({ matchFormat: next });
+    setMatchFormatState(next);
   };
 
   // Custom lineup override for Quick Match Team Management
@@ -479,7 +433,7 @@ export default function App() {
     ((screen === 'PLAYING' || screen === 'RESULT') && returnScreen === 'TOURNAMENT');
 
   const quickLaunchConfig = (): MatchConfig => ({
-    mode: quickMode,
+    mode: 'quick',
     homeTeam,
     awayTeam,
     homeUseAway: homeKitReserve,
@@ -489,8 +443,9 @@ export default function App() {
     formation,
     mentality,
     matchDurationSec: matchMinutes * 60,
-    squadSize: quickMode === 'training' ? 5 : squadSize,
-    cameraZoom
+    squadSize,
+    cameraZoom,
+    matchFormat
   });
 
   return (
@@ -512,7 +467,7 @@ export default function App() {
           <BroadcastBackdrop />
 
           <div className="relative z-10 w-full max-w-7xl mx-auto flex-1 flex flex-col justify-between gap-6">
-            {/* ==================== REDESIGNED STADIUM BROADCAST HOME ==================== */}
+            {/* ==================== EA FC / FIFA BROADCAST HOME HUB ==================== */}
             {screen === 'HOME' && (
               <>
                 {/* Exact 3-Zone Top Navigation Bar */}
@@ -524,75 +479,85 @@ export default function App() {
                       AudioFX.playSelectBeep(false);
                       setHomeTab('INICIO');
                     }}
-                    className="font-display text-2xl sm:text-3xl font-black tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+                    className="font-display italic text-3xl sm:text-4xl font-black tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    BR<span className="text-emerald-400">FC</span>
+                    BRFC <span className="text-emerald-400">26</span>
                   </button>
 
-                  {/* Zone 2: Clean Nav Links (No Pill Boxes) */}
-                  <nav className="flex items-center gap-5 sm:gap-7 overflow-x-auto" aria-label="Menu principal">
-                    {(
-                      [
-                        ['INICIO', 'Início'],
-                        ['MODOS', 'Modos'],
-                        ['ONLINE', 'Online'],
-                        ['AJUSTES', 'Ajustes']
-                      ] as [HomeTab, string][]
-                    ).map(([tId, tLabel]) => {
-                      const active = homeTab === tId;
-                      return (
-                        <button
-                          key={tId}
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(false);
-                            setHomeTab(tId);
-                          }}
-                          className={`pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
-                            active
-                              ? 'text-white border-amber-400'
-                              : 'text-slate-400 hover:text-white border-transparent'
-                          }`}
-                        >
-                          {tLabel}
-                        </button>
-                      );
-                    })}
+                  {/* Zone 2: 5 Clean Single-Line FIFA Nav Links (No Pill Boxes) */}
+                  <nav className="flex items-center gap-6 sm:gap-8 overflow-x-auto" aria-label="Menu principal">
                     <button
                       type="button"
                       onClick={() => {
-                        AudioFX.playSelectBeep(true);
-                        setScreen('STUDIO');
+                        AudioFX.playSelectBeep(false);
+                        setHomeTab('INICIO');
                       }}
-                      className="pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 border-transparent text-amber-300 hover:text-white hover:border-amber-400 transition whitespace-nowrap shrink-0 cursor-pointer"
+                      className={`pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
+                        homeTab === 'INICIO'
+                          ? 'text-white border-emerald-400'
+                          : 'text-slate-400 hover:text-white border-transparent'
+                      }`}
                     >
-                      Estúdio
+                      Início
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         AudioFX.playSelectBeep(true);
-                        setOnlineInitialTab('account');
+                        setScreen('CAREER');
+                      }}
+                      className="pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 border-transparent text-slate-400 hover:text-white hover:border-emerald-400/60 transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Carreira
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AudioFX.playSelectBeep(true);
+                        setScreen('TOURNAMENT');
+                      }}
+                      className="pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 border-transparent text-slate-400 hover:text-white hover:border-emerald-400/60 transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Torneios
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AudioFX.playSelectBeep(true);
+                        setOnlineInitialTab('lobby');
                         setOnlineTabNonce((n) => n + 1);
                         setScreen('ONLINE');
                       }}
-                      className="pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 border-transparent text-cyan-300 hover:text-white hover:border-cyan-400 transition whitespace-nowrap shrink-0 cursor-pointer"
+                      className="pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 border-transparent text-slate-400 hover:text-white hover:border-emerald-400/60 transition whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      Minha Conta
+                      Online
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AudioFX.playSelectBeep(false);
+                        setHomeTab('AJUSTES');
+                      }}
+                      className={`pb-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
+                        homeTab === 'AJUSTES'
+                          ? 'text-white border-emerald-400'
+                          : 'text-slate-400 hover:text-white border-transparent'
+                      }`}
+                    >
+                      Ajustes
                     </button>
                   </nav>
 
-                  {/* Zone 3: Single Primary CTA */}
+                  {/* Zone 3: Single Primary Action */}
                   <button
                     type="button"
                     onClick={() => {
                       AudioFX.playSelectBeep(true);
-                      setQuickMode('quick');
                       setScreen('QUICK');
                     }}
-                    className="min-h-[42px] px-5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs sm:text-sm font-black uppercase tracking-wider text-slate-950 whitespace-nowrap shrink-0 cursor-pointer shadow-lg transition"
+                    className="min-h-[42px] px-6 rounded bg-emerald-500 hover:bg-emerald-400 text-xs sm:text-sm font-display italic font-black uppercase tracking-wider text-slate-950 whitespace-nowrap shrink-0 cursor-pointer shadow-lg transition"
                   >
-                    Jogar Agora
+                    Kick Off →
                   </button>
                 </header>
 
@@ -600,16 +565,16 @@ export default function App() {
                 <main className="flex-1 flex flex-col justify-center">
                   {homeTab === 'INICIO' && (
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                      {/* Left Hero Showcase (Pixel Cup Stadium Focal Anchor) */}
-                      <section className="lg:col-span-7 bg-[#0c181f]/90 border border-white/10 rounded-xl p-6 sm:p-8 flex flex-col justify-between gap-6 shadow-2xl">
+                      {/* Left Hero Showcase: FIFA Ultimate-Style Player Card & Matchday */}
+                      <section className="lg:col-span-7 bg-[#101622]/92 border border-white/10 rounded-lg p-6 sm:p-8 flex flex-col justify-between gap-6 shadow-2xl">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
-                            <ClubCrest team={spotlightTeam} className="w-10 h-10 shrink-0" />
+                            <ClubCrest team={spotlightTeam} className="w-9 h-9 shrink-0" />
                             <div className="min-w-0">
-                              <div className="text-xs font-bold uppercase tracking-widest text-amber-400">
-                                Pixel Cup 16-Bit · {squadSize}v{squadSize}
+                              <div className="text-xs font-semibold text-emerald-400">
+                                Temporada 2026 · Destaque da Rodada
                               </div>
-                              <div className="font-display text-base sm:text-lg font-black text-white truncate">
+                              <div className="font-display italic text-lg font-black uppercase text-white truncate">
                                 {spotlightTeam.name}
                               </div>
                             </div>
@@ -621,38 +586,86 @@ export default function App() {
                               AudioFX.playSelectBeep(false);
                               setDerbyIdx((v) => (v + 1) % DERBY_MATCHUPS.length);
                             }}
-                            className="min-h-[34px] px-3.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition"
+                            className="min-h-[34px] px-3.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition"
                           >
                             Trocar Craque
                           </button>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
-                          <div className="sm:col-span-5 flex flex-col items-center justify-center relative py-2">
-                            <div className="absolute inset-4 bg-emerald-500/15 blur-2xl rounded-full pointer-events-none" />
-                            <PlayerSpritePreview
-                              player={spotlightStar}
-                              team={spotlightTeam}
-                              className="w-36 h-40 sm:w-44 sm:h-48 relative z-10"
-                              spriteScale={3.2}
-                              action="bicycle"
-                            />
-                            <div className="mt-2 text-center tabular-nums">
-                              <div className="font-display text-sm font-black uppercase text-white">
-                                #{spotlightStar.num} {spotlightStar.name}
+                          {/* Authentic FUT-Style Gold Rare Player Card */}
+                          <div className="sm:col-span-5 flex justify-center">
+                            <div className="w-full max-w-[232px] bg-gradient-to-b from-[#3b2f15] via-[#1c202c] to-[#10141d] border border-amber-400/55 rounded-lg p-4 shadow-2xl">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="leading-none tabular-nums">
+                                  <div className="font-display italic text-4xl font-black text-amber-300">
+                                    {spotlightStar.ovr}
+                                  </div>
+                                  <div className="font-display text-sm font-bold uppercase text-amber-100 mt-0.5">
+                                    {spotlightStar.role}
+                                  </div>
+                                  <div className="mt-2 pt-2 border-t border-amber-300/25">
+                                    <ClubCrest team={spotlightTeam} className="w-6 h-6" />
+                                  </div>
+                                </div>
+                                <div className="flex-1 flex justify-center pt-1">
+                                  <PlayerSpritePreview
+                                    player={spotlightStar}
+                                    team={spotlightTeam}
+                                    className="w-24 h-28"
+                                    spriteScale={2.6}
+                                    action="celebrate"
+                                  />
+                                </div>
                               </div>
-                              <div className="text-xs font-mono text-slate-400">
-                                {spotlightStar.role} · <strong className="text-amber-400">OVR {spotlightStar.ovr}</strong>
+
+                              <div className="mt-2 pt-2 border-t border-amber-300/25 text-center">
+                                <div className="font-display italic text-lg font-black uppercase tracking-wide text-white truncate">
+                                  {spotlightStar.name}
+                                </div>
+                              </div>
+
+                              <div className="mt-2 pt-2 border-t border-white/10 grid grid-cols-2 gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
+                                <div className="flex justify-between text-slate-300">
+                                  <span className="font-bold text-amber-200">{spotlightStar.pace ?? spotlightStar.ovr}</span>
+                                  <span>RIT</span>
+                                </div>
+                                <div className="flex justify-between text-slate-300">
+                                  <span className="font-bold text-amber-200">{spotlightStar.dribbling ?? spotlightStar.ovr}</span>
+                                  <span>DRI</span>
+                                </div>
+                                <div className="flex justify-between text-slate-300">
+                                  <span className="font-bold text-amber-200">{spotlightStar.shooting ?? spotlightStar.ovr}</span>
+                                  <span>FIN</span>
+                                </div>
+                                <div className="flex justify-between text-slate-300">
+                                  <span className="font-bold text-amber-200">
+                                    {spotlightStar.role === 'ZAG' || spotlightStar.role === 'GOL'
+                                      ? spotlightStar.ovr
+                                      : Math.round(spotlightStar.ovr * 0.64)}
+                                  </span>
+                                  <span>DEF</span>
+                                </div>
+                                <div className="flex justify-between text-slate-300">
+                                  <span className="font-bold text-amber-200">{spotlightStar.passing ?? spotlightStar.ovr}</span>
+                                  <span>PAS</span>
+                                </div>
+                                <div className="flex justify-between text-slate-300">
+                                  <span className="font-bold text-amber-200">
+                                    {Math.min(94, Math.round((spotlightStar.ovr + (spotlightStar.pace ?? spotlightStar.ovr)) / 2))}
+                                  </span>
+                                  <span>FÍS</span>
+                                </div>
                               </div>
                             </div>
                           </div>
 
                           <div className="sm:col-span-7 space-y-4">
-                            <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-black uppercase tracking-tight leading-[1.04] text-white [text-wrap:balance]">
-                              Futebol 16-Bit Acrobático
+                            <h1 className="font-display italic text-4xl sm:text-5xl font-black uppercase tracking-tight leading-[0.98] text-white [text-wrap:balance]">
+                              O Mundo Todo Joga Aqui
                             </h1>
                             <p className="text-sm text-slate-300 leading-relaxed [text-wrap:pretty]">
-                              Bicicletas, peixinhos, câmera lenta nos lances, carreira com diretoria e editor completo de clubes e torneios.
+                              Partidas com placar e câmeras de transmissão, Modo Carreira com diretoria e transferências, ligas nacionais, copas continentais e Temporadas Online 1v1.
                             </p>
 
                             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -660,22 +673,21 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   AudioFX.playSelectBeep(true);
-                                  setQuickMode('quick');
                                   setScreen('QUICK');
                                 }}
-                                className="min-h-[48px] px-6 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-sm font-black uppercase tracking-wider text-slate-950 whitespace-nowrap cursor-pointer shadow-xl transition"
+                                className="min-h-[48px] px-7 rounded bg-emerald-500 hover:bg-emerald-400 font-display italic text-base font-black uppercase tracking-wider text-slate-950 whitespace-nowrap cursor-pointer shadow-xl transition"
                               >
-                                Partida Rápida →
+                                Kick Off →
                               </button>
                               <button
                                 type="button"
                                 onClick={() => {
                                   AudioFX.playSelectBeep(true);
-                                  setScreen('STUDIO');
+                                  setScreen('CAREER');
                                 }}
-                                className="min-h-[48px] px-5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-sm font-bold text-amber-300 whitespace-nowrap cursor-pointer transition"
+                                className="min-h-[48px] px-5 rounded bg-white/5 hover:bg-white/10 border border-white/15 text-sm font-bold text-white whitespace-nowrap cursor-pointer transition"
                               >
-                                Estúdio de Clubes →
+                                {careerSummary ? 'Continuar Carreira →' : 'Modo Carreira →'}
                               </button>
                             </div>
                           </div>
@@ -689,87 +701,80 @@ export default function App() {
                             <span className="font-bold text-white">{awayTeam.abbr}</span>
                             <ClubCrest team={awayTeam} className="w-6 h-6" />
                             <span className="text-slate-500">·</span>
-                            <button
-                              type="button"
-                              onClick={() => updateSquadSize(squadSize === 5 ? 6 : 5)}
-                              className="font-mono font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
-                            >
-                              {squadSize}v{squadSize}
-                            </button>
+                            <span className="font-mono text-slate-300">{formation}</span>
                           </div>
                           <button
                             type="button"
                             onClick={openTeamMgmt}
                             className="text-xs font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
                           >
-                            Ajustar Elenco ({formation}) →
+                            Gerenciamento de Elenco →
                           </button>
                         </div>
                       </section>
 
-                      {/* Right Architectural Stadium Mode List */}
-                      <aside className="lg:col-span-5 bg-[#0c181f]/90 border border-white/10 rounded-xl divide-y divide-white/10 flex flex-col justify-between shadow-2xl overflow-hidden">
+                      {/* Right Architectural Menu: 4 Core FIFA Game Modes */}
+                      <aside className="lg:col-span-5 bg-[#101622]/92 border border-white/10 rounded-lg divide-y divide-white/10 flex flex-col justify-between shadow-2xl overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            AudioFX.playSelectBeep(true);
+                            setScreen('QUICK');
+                          }}
+                          className="flex-1 px-6 py-5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="font-display italic text-2xl font-black uppercase text-white group-hover:text-emerald-400 transition">
+                              Kick Off
+                            </div>
+                            <div className="text-xs text-slate-400">
+                              Partida clássica contra a IA com escalação, táticas e estádio
+                            </div>
+                          </div>
+                          <span className="text-base font-black text-emerald-400 shrink-0">→</span>
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => {
                             AudioFX.playSelectBeep(true);
                             setScreen('CAREER');
                           }}
-                          className="flex-1 px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
+                          className="flex-1 px-6 py-5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
                         >
                           <div className="flex items-center gap-3.5 min-w-0">
                             <ClubCrest team={careerDisplayClub} className="w-10 h-10 shrink-0" />
-                            <div className="min-w-0">
-                              <div className="font-display text-base font-black uppercase text-white group-hover:text-amber-400 transition">
+                            <div className="min-w-0 space-y-1">
+                              <div className="font-display italic text-2xl font-black uppercase text-white group-hover:text-amber-400 transition">
                                 {careerSummary ? 'Continuar Carreira' : 'Modo Carreira'}
                               </div>
                               <div className="text-xs text-slate-400 truncate tabular-nums">
                                 {careerSummary
                                   ? `${careerSummary.club.name} · ${careerSummary.position}º lugar · Rodada ${careerSummary.round}`
-                                  : 'Diretoria, contratos, CT/Estádio e Peneira'}
+                                  : 'Treinador (diretoria, mercado e finanças) ou Jogador'}
                               </div>
                             </div>
                           </div>
-                          <span className="text-sm font-black text-amber-400 shrink-0">→</span>
+                          <span className="text-base font-black text-amber-400 shrink-0">→</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => {
                             AudioFX.playSelectBeep(true);
-                            setScreen('STUDIO');
-                          }}
-                          className="flex-1 px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-amber-400 transition">
-                              Estúdio de Clubes &amp; Copas
-                            </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              Crie escudos, camisas, elencos e torneios próprios
-                            </div>
-                          </div>
-                          <span className="text-sm font-black text-amber-400 shrink-0">→</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(true);
-                            setPendingCustomTournament(null);
                             setScreen('TOURNAMENT');
                           }}
-                          className="flex-1 px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
+                          className="flex-1 px-6 py-5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
                         >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-amber-400 transition">
-                              Copas &amp; Ligas
+                          <div className="min-w-0 space-y-1">
+                            <div className="font-display italic text-2xl font-black uppercase text-white group-hover:text-amber-400 transition">
+                              Torneios &amp; Copas
                             </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              Libertadores, Copa do Brasil, Mundial e Ligas Próprias
+                            <div className="text-xs text-slate-400">
+                              {allLeagues.length} ligas nacionais, Libertadores, Copa do Brasil e Mundial
                             </div>
                           </div>
-                          <span className="text-sm font-black text-slate-300 shrink-0">→</span>
+                          <span className="text-base font-black text-slate-300 shrink-0">→</span>
                         </button>
 
                         <button
@@ -780,206 +785,27 @@ export default function App() {
                             setOnlineTabNonce((n) => n + 1);
                             setScreen('ONLINE');
                           }}
-                          className="flex-1 px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
+                          className="flex-1 px-6 py-5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
                         >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-emerald-400 transition">
-                              Multiplayer Online 1v1
+                          <div className="min-w-0 space-y-1">
+                            <div className="font-display italic text-2xl font-black uppercase text-white group-hover:text-emerald-400 transition">
+                              Temporadas Online
                             </div>
                             <div className="text-xs text-slate-400 truncate">
                               {onlineSession
                                 ? `Conectado como ${onlineSession.player.nickname} · ELO ${onlineSession.player.elo}`
-                                : 'Salas privadas, chat ao vivo e ranking ELO'}
+                                : 'Partidas 1v1 ao vivo, salas privadas e ranking ELO'}
                             </div>
                           </div>
-                          <span className="text-sm font-black text-emerald-400 shrink-0">→</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(true);
-                            launchMatch(
-                              {
-                                mode: 'training',
-                                homeTeam,
-                                awayTeam: homeTeam,
-                                homeUseAway: homeKitReserve,
-                                awayUseAway: false,
-                                difficulty,
-                                weather,
-                                formation,
-                                mentality,
-                                squadSize: 5,
-                                cameraZoom,
-                                matchDurationSec: 90
-                              },
-                              'HOME'
-                            );
-                          }}
-                          className="flex-1 px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-emerald-400 transition">
-                              Arena de Treino (Solo)
-                            </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              Treine bicicletas, peixinhos, cavadinhas e faltas livre
-                            </div>
-                          </div>
-                          <span className="text-sm font-black text-emerald-400 shrink-0">→</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(true);
-                            setQuickMode('two_player');
-                            setScreen('QUICK');
-                          }}
-                          className="flex-1 px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-white/5 cursor-pointer transition group"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-display text-base font-black uppercase text-white group-hover:text-amber-400 transition">
-                              2 Jogadores Local
-                            </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              Disputa {squadSize}v{squadSize} no mesmo teclado (P1 vs P2)
-                            </div>
-                          </div>
-                          <span className="text-sm font-black text-slate-300 shrink-0">→</span>
+                          <span className="text-base font-black text-emerald-400 shrink-0">→</span>
                         </button>
                       </aside>
                     </div>
                   )}
 
-                  {/* TAB 2: MODOS */}
-                  {homeTab === 'MODOS' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {[
-                        {
-                          title: 'Partida Clássica (1P)',
-                          sub: `Escolha entre ${allLeagues.length} ligas e gerencie seus ${squadSize} titulares`,
-                          tag: '1 JOGADOR',
-                          onClick: () => {
-                            setQuickMode('quick');
-                            setScreen('QUICK');
-                          }
-                        },
-                        {
-                          title: 'Estúdio de Clubes & Torneios',
-                          sub: 'Crie clubes, camisas, escudos, jogadores e campeonatos próprios',
-                          tag: 'EDITOR',
-                          onClick: () => setScreen('STUDIO')
-                        },
-                        {
-                          title: 'Modo Carreira',
-                          sub: 'Peneira oficial, diretoria com demissão, contratos e evolução',
-                          tag: 'TEMPORADA',
-                          onClick: () => setScreen('CAREER')
-                        },
-                        {
-                          title: 'Torneios & Copas',
-                          sub: 'Séries A/B/C/D, Ligas Europeias, Copa do Mundo e copas próprias',
-                          tag: 'COPAS',
-                          onClick: () => {
-                            setPendingCustomTournament(null);
-                            setScreen('TOURNAMENT');
-                          }
-                        },
-                        {
-                          title: 'Arena de Treino (Solo)',
-                          sub: 'Só você e a bola no gramado para treinar bicicletas e chutes',
-                          tag: 'TREINO SOLO',
-                          onClick: () =>
-                            launchMatch(
-                              {
-                                mode: 'training',
-                                homeTeam,
-                                awayTeam: homeTeam,
-                                homeUseAway: homeKitReserve,
-                                awayUseAway: false,
-                                difficulty,
-                                weather,
-                                formation,
-                                mentality,
-                                squadSize: 5,
-                                cameraZoom,
-                                matchDurationSec: 90
-                              },
-                              'HOME'
-                            )
-                        },
-                        {
-                          title: '2 Jogadores Local',
-                          sub: `Disputa ${squadSize}v${squadSize} no mesmo teclado com controles P1 e P2`,
-                          tag: '2P LOCAL',
-                          onClick: () => {
-                            setQuickMode('two_player');
-                            setScreen('QUICK');
-                          }
-                        }
-                      ].map((card) => (
-                        <button
-                          key={card.title}
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(true);
-                            card.onClick();
-                          }}
-                          className="p-6 rounded-xl bg-[#0c181f]/90 hover:bg-[#11222b] border border-white/10 hover:border-emerald-400/60 text-left flex flex-col justify-between gap-5 shadow-xl cursor-pointer transition min-h-[160px]"
-                        >
-                          <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-amber-400">
-                            {card.tag}
-                          </span>
-                          <div>
-                            <div className="font-display text-xl font-black uppercase tracking-tight text-white">
-                              {card.title}
-                            </div>
-                            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{card.sub}</p>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* TAB 3: ONLINE */}
-                  {homeTab === 'ONLINE' && (
-                    <div className="bg-[#0c181f]/90 border border-white/10 rounded-xl p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-8 shadow-2xl">
-                      <div className="space-y-4 max-w-xl">
-                        <div className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-400">
-                          {onlineSession ? `Conectado · ${onlineSession.player.nickname}` : 'Multiplayer Multiplataforma'}
-                        </div>
-                        <h2 className="font-display text-3xl sm:text-4xl font-black uppercase tracking-tight text-white [text-wrap:balance]">
-                          Salas 1v1 &amp; Ranking ELO
-                        </h2>
-                        <p className="text-sm text-slate-300 leading-relaxed">
-                          Crie uma sala privada com código curto, convide amigos em qualquer celular ou PC, ou entre na fila rápida para enfrentar outros jogadores ao vivo.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(true);
-                            setOnlineInitialTab('lobby');
-                            setOnlineTabNonce((n) => n + 1);
-                            setScreen('ONLINE');
-                          }}
-                          className="min-h-[48px] px-7 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display text-sm font-black uppercase tracking-wider cursor-pointer shadow-lg transition"
-                        >
-                          Entrar no Lobby Online →
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-4 shrink-0 bg-slate-950/75 border border-white/10 rounded-xl px-7 py-6">
-                        <ClubCrest team={homeTeam} className="w-16 h-16" />
-                        <span className="font-display text-xl font-black text-slate-400">VS</span>
-                        <ClubCrest team={awayTeam} className="w-16 h-16" />
-                      </div>
-                    </div>
-                  )}
-
                   {/* TAB 4: AJUSTES */}
                   {homeTab === 'AJUSTES' && (
-                    <div className="bg-[#0c181f]/90 border border-white/10 rounded-xl p-6 space-y-5 shadow-2xl">
+                    <div className="bg-[#101622]/92 border border-white/10 rounded-lg p-6 space-y-5 shadow-2xl">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         <div className="space-y-3">
                           <div>
@@ -1009,9 +835,9 @@ export default function App() {
 
                           <div>
                             <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                              Formato de Jogadores em Campo
+                              Formato de Jogadores &amp; Simulação
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-2 gap-2 mb-2">
                               {([5, 6] as SquadFormat[]).map((sz) => (
                                 <button
                                   key={sz}
@@ -1027,6 +853,30 @@ export default function App() {
                                   }`}
                                 >
                                   {sz}v{sz} {sz === 5 ? 'Ágil' : 'Completo'}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              {(
+                                [
+                                  ['highlights', 'Melhores Momentos'],
+                                  ['full', 'Partida Completa']
+                                ] as [MatchPlayFormat, string][]
+                              ).map(([mfId, mfLbl]) => (
+                                <button
+                                  key={mfId}
+                                  type="button"
+                                  onClick={() => {
+                                    AudioFX.playSelectBeep(true);
+                                    updateMatchFormat(mfId);
+                                  }}
+                                  className={`min-h-[38px] px-2.5 rounded-lg text-[11px] font-extrabold uppercase cursor-pointer border transition ${
+                                    matchFormat === mfId
+                                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                                      : 'bg-slate-950/70 text-slate-200 border-white/10 hover:border-white/25'
+                                  }`}
+                                >
+                                  {mfLbl}
                                 </button>
                               ))}
                             </div>
@@ -1119,10 +969,10 @@ export default function App() {
                       <div className="bg-slate-950/65 border border-white/10 rounded-lg p-4 text-xs text-slate-300 space-y-1.5">
                         <div className="font-extrabold uppercase text-emerald-400">Comandos do Jogo</div>
                         <div>
-                          <strong className="text-white">Teclado:</strong> WASD/Setas Mover · Shift/Q Trocar/Correr · J Passe · H Enfiada · L Cruzamento · Espaço/K Chute/Acrobacia · C Cortar · P/Esc Pausar
+                          <strong className="text-cyan-300">Mouse / Toque (WSC):</strong> Clique/toque para passar na direção · Arraste para cima rumo ao gol para finalizar com curva!
                         </div>
                         <div>
-                          <strong className="text-white">Acrobacias:</strong> Chute no ar ou após cruzamento (L) ativa Bicicleta, Peixinho ou Voleio com câmera lenta automática!
+                          <strong className="text-white">Teclado:</strong> WASD/Setas Mover (Cima = rumo ao gol) · Shift/Q Trocar/Correr · J Passe · H Enfiada · L Cruzamento · Espaço/K Chute · C Cortar
                         </div>
                       </div>
                     </div>
@@ -1159,14 +1009,14 @@ export default function App() {
               </>
             )}
 
-            {/* ==================== TEAM SELECT & ARENA SETUP ==================== */}
+            {/* ==================== FIFA KICK OFF TEAM SELECT ==================== */}
             {screen === 'QUICK' && (
-              <div className="relative w-full rounded-2xl border border-emerald-400/25 bg-[#0a161b]/85 backdrop-blur-xl shadow-2xl overflow-hidden">
+              <div className="relative w-full rounded-lg border border-white/10 bg-[#0d131d]/92 backdrop-blur-xl shadow-2xl overflow-hidden">
                 {/* Vertical Side Labels CASA / FORA */}
-                <div className="hidden lg:flex pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 -rotate-90 text-3xl font-display font-black tracking-[0.28em] text-white/15 select-none">
+                <div className="hidden lg:flex pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 -rotate-90 text-3xl font-display italic font-black tracking-[0.28em] text-white/10 select-none">
                   CASA
                 </div>
-                <div className="hidden lg:flex pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rotate-90 text-3xl font-display font-black tracking-[0.28em] text-white/15 select-none">
+                <div className="hidden lg:flex pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rotate-90 text-3xl font-display italic font-black tracking-[0.28em] text-white/10 select-none">
                   FORA
                 </div>
 
@@ -1177,44 +1027,23 @@ export default function App() {
                       <span className="font-display text-lg font-black italic tracking-tighter px-2 py-0.5 bg-emerald-500 text-slate-950 rounded">
                         KO
                       </span>
-                      <span className="font-display text-base sm:text-lg font-extrabold text-white">
-                        Partida Clássica
-                      </span>
-                      <span className="text-white/30">|</span>
-                      <span className="text-xs sm:text-sm font-semibold text-emerald-300">
-                        Selecionar Times
+                      <span className="font-display italic text-lg sm:text-xl font-black uppercase text-white">
+                        Kick Off · Selecionar Times
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(['quick', 'two_player', 'training'] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => {
-                            AudioFX.playSelectBeep(false);
-                            setQuickMode(m);
-                          }}
-                          className={`min-h-[36px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition ${
-                            quickMode === m
-                              ? 'bg-emerald-500 text-slate-950 shadow'
-                              : 'bg-slate-900/80 text-slate-300 hover:text-white border border-white/10'
-                          }`}
-                        >
-                          {m === 'quick' ? '1 Jogador' : m === 'two_player' ? '2P Local' : 'Treino Solo'}
-                        </button>
-                      ))}
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={toggleFullscreen}
-                        className="min-h-[36px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="min-h-[36px] px-3 rounded bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {isFullscreen ? 'Sair Cheia' : 'Tela Cheia'}
                       </button>
                       <button
                         type="button"
                         onClick={() => setScreen('HOME')}
-                        className="min-h-[36px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                        className="min-h-[36px] px-3.5 rounded bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-bold text-white cursor-pointer"
                       >
                         Voltar
                       </button>
@@ -1227,7 +1056,6 @@ export default function App() {
                     <div className="lg:col-span-4 flex flex-col gap-2.5">
                       <div className="flex items-center justify-between gap-2 bg-slate-900/80 border border-white/10 rounded-xl px-3 py-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" />
                           <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
                             Casa (P1)
                           </span>
@@ -1443,6 +1271,31 @@ export default function App() {
                           </div>
                         </div>
 
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-bold uppercase text-slate-400 text-center">Modo da Partida</div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(
+                              [
+                                ['highlights', 'Melhores Momentos'],
+                                ['full', 'Partida Completa']
+                              ] as [MatchPlayFormat, string][]
+                            ).map(([mfId, mfLbl]) => (
+                              <button
+                                key={mfId}
+                                type="button"
+                                onClick={() => updateMatchFormat(mfId)}
+                                className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                  matchFormat === mfId
+                                    ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                                    : 'bg-slate-950 text-slate-300 border-white/10'
+                                }`}
+                              >
+                                {mfLbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
@@ -1491,20 +1344,19 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => launchMatch(quickLaunchConfig(), 'QUICK')}
-                          className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-400 to-emerald-500 hover:from-emerald-300 hover:to-emerald-400 text-sm font-black uppercase tracking-wider text-slate-950 shadow-xl cursor-pointer transition"
+                          className="w-full min-h-[50px] rounded bg-emerald-500 hover:bg-emerald-400 font-display italic text-base font-black uppercase tracking-wider text-slate-950 shadow-xl cursor-pointer transition"
                         >
-                          {quickMode === 'training' ? 'Entrar na Arena Solo →' : 'Iniciar Partida →'}
+                          Iniciar Partida →
                         </button>
                       </div>
                     </div>
 
                     {/* RIGHT: FORA (Away) */}
-                    <div className={`lg:col-span-4 flex flex-col gap-2.5 ${quickMode === 'training' ? 'opacity-45 pointer-events-none select-none' : ''}`}>
+                    <div className="lg:col-span-4 flex flex-col gap-2.5">
                       <div className="flex items-center justify-between gap-2 bg-slate-900/80 border border-white/10 rounded-xl px-3 py-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block" />
                           <span className="text-xs font-extrabold uppercase tracking-wider text-rose-300">
-                            {quickMode === 'training' ? 'Treino Solo (Sem Adversário)' : quickMode === 'two_player' ? 'Fora (P2)' : 'Fora (CPU)'}
+                            Fora (CPU)
                           </span>
                         </div>
                         <button
@@ -1692,28 +1544,8 @@ export default function App() {
         >
           <TournamentView
             defaultDifficulty={difficulty}
-            initialCustomTournament={pendingCustomTournament}
-            onOpenStudio={() => setScreen('STUDIO')}
             onBack={() => setScreen('HOME')}
             onStartMatch={(cfg, cb) => launchMatch(cfg, 'TOURNAMENT', cb)}
-          />
-        </div>
-      )}
-
-      {screen === 'STUDIO' && (
-        <div className="fixed inset-0 z-20 w-screen h-[100dvh] bg-[#06110e]/95 overflow-y-auto pointer-events-auto p-3 sm:p-6">
-          <StudioView
-            onBack={() => setScreen('HOME')}
-            onPlayCustomClub={(club) => {
-              setHomeTeamId(club.id);
-              setCustomHomeLineup(null);
-              setQuickMode('quick');
-              setScreen('QUICK');
-            }}
-            onPlayCustomTournament={(tournament) => {
-              setPendingCustomTournament(tournament);
-              setScreen('TOURNAMENT');
-            }}
           />
         </div>
       )}

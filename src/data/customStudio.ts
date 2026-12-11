@@ -3,6 +3,7 @@ import {
   CameraZoomMode,
   CustomTournamentSpec,
   LeagueSpec,
+  MatchPlayFormat,
   PlayerSpec,
   SquadFormat,
   TeamSpec
@@ -17,6 +18,7 @@ export const CUSTOM_LEAGUE_ID = 'custom_studio';
 export interface GameSettings {
   squadSize: SquadFormat;
   cameraZoom: CameraZoomMode;
+  matchFormat: MatchPlayFormat;
 }
 
 const listeners = new Set<() => void>();
@@ -41,15 +43,16 @@ export function subscribeCustomStudio(fn: () => void): () => void {
 export function getGameSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(GAME_SETTINGS_KEY);
-    if (!raw) return { squadSize: 5, cameraZoom: 'normal' };
+    if (!raw) return { squadSize: 5, cameraZoom: 'normal', matchFormat: 'highlights' };
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     return {
       squadSize: parsed.squadSize === 6 ? 6 : 5,
       cameraZoom:
-        parsed.cameraZoom === 'close' || parsed.cameraZoom === 'wide' ? parsed.cameraZoom : 'normal'
+        parsed.cameraZoom === 'close' || parsed.cameraZoom === 'wide' ? parsed.cameraZoom : 'normal',
+      matchFormat: parsed.matchFormat === 'full' ? 'full' : 'highlights'
     };
   } catch {
-    return { squadSize: 5, cameraZoom: 'normal' };
+    return { squadSize: 5, cameraZoom: 'normal', matchFormat: 'highlights' };
   }
 }
 
