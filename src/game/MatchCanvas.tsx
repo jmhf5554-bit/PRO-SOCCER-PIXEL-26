@@ -995,21 +995,31 @@ export const MatchCanvas: React.FC<Props> = ({
         }
         const atkTeammates = g.players.filter((p) => !p.ejected && p.side === side && p !== taker && p.slot !== 'GOL');
         const atkSpots = [
-          { x: (PITCH.halfW - 76) * attackDir, y: y > 0 ? -18 : 18 },
-          { x: (PITCH.halfW - 108) * attackDir, y: y > 0 ? 34 : -34 },
-          { x: (PITCH.halfW - 142) * attackDir, y: 0 }
+          { x: (PITCH.halfW - 76) * attackDir, y: y > 0 ? -24 : 24 },
+          { x: (PITCH.halfW - 114) * attackDir, y: y > 0 ? 44 : -44 }
         ];
         atkTeammates.forEach((tm, idx) => {
-          const sp = atkSpots[idx % atkSpots.length];
-          tm.x = sp.x;
-          tm.y = sp.y;
+          if (idx < 2) {
+            const sp = atkSpots[idx];
+            tm.x = sp.x;
+            tm.y = sp.y;
+          } else {
+            // Keep remaining teammates back at midfield so only 3 players are in the attack
+            tm.x = -40 * attackDir;
+            tm.y = (idx % 2 === 0 ? -75 : 75);
+          }
           tm.dirX = attackDir;
           tm.action = 'idle';
         });
         const defPlayers = g.players.filter((p) => !p.ejected && p.side === defSide && p.slot !== 'GOL');
         defPlayers.forEach((dp, idx) => {
-          dp.x = (PITCH.halfW - 64 - (idx % 2) * 26) * attackDir;
-          dp.y = (idx - 1.5) * 28;
+          if (idx < 3) {
+            dp.x = (PITCH.halfW - 64 - (idx % 2) * 28) * attackDir;
+            dp.y = (idx - 1) * 34;
+          } else {
+            dp.x = 30 * attackDir;
+            dp.y = (idx % 2 === 0 ? -65 : 65);
+          }
           dp.dirX = -attackDir;
           dp.action = 'idle';
         });
@@ -2397,8 +2407,8 @@ export const MatchCanvas: React.FC<Props> = ({
         }
         awayField.forEach((p, idx) => {
           if (p !== carrier && p !== sup1 && p !== sup2) {
-            p.x = 60 + idx * 35;
-            p.y = (idx - 1) * 70;
+            p.x = 180 + idx * 45;
+            p.y = (idx - 1) * 75;
           }
         });
 
@@ -2413,8 +2423,13 @@ export const MatchCanvas: React.FC<Props> = ({
         let placed = 0;
         for (const hp of homeField) {
           if (hp === defender) continue;
-          hp.x = -275 + placed * 55;
-          hp.y = placed % 2 === 0 ? -82 : 82;
+          if (placed < 2) {
+            hp.x = -275 + placed * 45;
+            hp.y = placed === 0 ? -88 : 88;
+          } else {
+            hp.x = 40 + placed * 30;
+            hp.y = placed % 2 === 0 ? -90 : 90;
+          }
           hp.dirX = -1;
           placed++;
         }
@@ -2434,7 +2449,7 @@ export const MatchCanvas: React.FC<Props> = ({
         g.sim.bannerSub = `${config.awayTeam.abbr} no ataque · Desarme (C / Bote) e afaste!`;
         g.sim.bannerIsDefense = true;
         g.sim.bannerTtl = 2.1;
-        g.camX = Math.max(-330, Math.min(300, g.ball.x - 15));
+        g.camX = Math.max(-295, Math.min(340, g.ball.x - 15));
         g.camY = Math.max(-110, Math.min(110, g.ball.y * 0.4));
         g.state = 'PLAYING';
         AudioFX.playWhistle('kickoff');
@@ -2443,9 +2458,10 @@ export const MatchCanvas: React.FC<Props> = ({
       }
 
       // Attacking Highlight Scenarios ('attack_build' | 'counter_attack' | 'wing_cross')
-      const baseX = kind === 'wing_cross' ? 285 : kind === 'counter_attack' ? 95 : 175;
+      // Keep ONLY 3 attacking players up front (+ 2 defenders & GK) for clean WSC spacing
+      const baseX = kind === 'wing_cross' ? 280 : kind === 'counter_attack' ? 115 : 185;
       const flankSign = Math.random() < 0.5 ? 1 : -1;
-      const startY = kind === 'wing_cross' ? flankSign * 172 : (Math.random() - 0.5) * 95;
+      const startY = kind === 'wing_cross' ? flankSign * 168 : (Math.random() - 0.5) * 90;
       const carrier =
         lockedStar ||
         (kind === 'wing_cross'
@@ -2474,31 +2490,37 @@ export const MatchCanvas: React.FC<Props> = ({
       const atkOffsets =
         kind === 'wing_cross'
           ? [
-              { x: 355, y: -flankSign * 18 },
-              { x: 332, y: flankSign * 34 },
-              { x: 245, y: 0 },
-              { x: 145, y: -flankSign * 50 }
+              { x: 350, y: -flankSign * 26 },
+              { x: 265, y: flankSign * 38 }
             ]
           : kind === 'counter_attack'
           ? [
-              { x: baseX + 34, y: startY > 0 ? -74 : 74 },
-              { x: baseX - 18, y: startY > 0 ? -25 : 25 },
-              { x: baseX - 75, y: 55 },
-              { x: -110, y: 0 }
+              { x: baseX + 42, y: startY > 0 ? -92 : 92 },
+              { x: baseX - 24, y: startY > 0 ? 48 : -48 }
             ]
           : [
-              { x: baseX + 58, y: startY > 0 ? -78 : 78 },
-              { x: baseX + 12, y: startY > 0 ? -95 : 95 },
-              { x: baseX - 55, y: 0 },
-              { x: -95, y: 0 }
+              { x: baseX + 62, y: startY > 0 ? -94 : 94 },
+              { x: baseX - 18, y: startY > 0 ? 64 : -64 }
             ];
 
+      const orderedSupport = homeField
+        .filter((hp) => hp !== carrier)
+        .sort((a, b) => {
+          const rank = (r: PlayerEntity['data']['role']) => (r === 'ATA' ? 0 : r === 'MEI' ? 1 : 2);
+          return rank(a.data.role) - rank(b.data.role);
+        });
+
       let hIdx = 0;
-      for (const hp of homeField) {
-        if (hp === carrier) continue;
-        const spot = atkOffsets[hIdx % atkOffsets.length];
-        hp.x = Math.min(PITCH.halfW - 55, spot.x);
-        hp.y = Math.max(-PITCH.halfH + 28, Math.min(PITCH.halfH - 28, spot.y));
+      for (const hp of orderedSupport) {
+        if (hIdx < 2) {
+          const spot = atkOffsets[hIdx];
+          hp.x = Math.min(PITCH.halfW - 55, spot.x);
+          hp.y = Math.max(-PITCH.halfH + 28, Math.min(PITCH.halfH - 28, spot.y));
+        } else {
+          // Keep remaining defenders/midfielders well behind the attack
+          hp.x = -210 - (hIdx - 2) * 55;
+          hp.y = hIdx % 2 === 0 ? -96 : 96;
+        }
         hp.dirX = 1;
         hIdx++;
       }
@@ -2506,22 +2528,24 @@ export const MatchCanvas: React.FC<Props> = ({
       const defSpots =
         kind === 'counter_attack'
           ? [
-              { x: 255, y: -38 },
-              { x: 292, y: 42 },
-              { x: 120, y: 62 },
-              { x: 95, y: -62 }
+              { x: 268, y: -44 },
+              { x: 305, y: 48 }
             ]
           : [
-              { x: 342, y: -46 },
-              { x: 355, y: 48 },
-              { x: 255, y: -15 },
-              { x: 215, y: 82 }
+              { x: 342, y: -52 },
+              { x: 356, y: 54 }
             ];
 
       awayField.forEach((ap, idx) => {
-        const sp = defSpots[idx % defSpots.length];
-        ap.x = sp.x;
-        ap.y = sp.y;
+        if (idx < 2) {
+          const sp = defSpots[idx];
+          ap.x = sp.x;
+          ap.y = sp.y;
+        } else {
+          // Keep remaining away players out of the box behind midfield
+          ap.x = -120 - idx * 42;
+          ap.y = idx % 2 === 0 ? -85 : 85;
+        }
         ap.dirX = -1;
       });
 
@@ -2850,12 +2874,23 @@ export const MatchCanvas: React.FC<Props> = ({
         return { mx: leadX - pl.x, my: leadY - pl.y, spd: pl.speed * (pl.side === 'away' ? diff.aiSpeedMult : 0.98) };
       }
 
-      // Off-ball support & passing triangles (works accurately for BOTH home dir=1 and away dir=-1)
-      let tx = pl.homeX + b.x * 0.48;
+      // Off-ball support & passing triangles: cap to ONLY 2 supporting teammates up in attack (3 total with carrier)
+      let tx = pl.homeX + b.x * 0.42;
       let ty = pl.homeY + b.y * 0.34;
       if (teamHas && b.owner) {
-        tx += 118 * dir;
-        if (pl.data.role === 'ATA' || pl.data.role === 'MEI') {
+        const nonCarrierTms = g.players
+          .filter((p) => !p.ejected && p.side === pl.side && p.slot !== 'GOL' && p !== b.owner)
+          .sort((a, c) => {
+            const rolePri = (r: PlayerEntity['data']['role']) => (r === 'ATA' ? 0 : r === 'MEI' ? 1 : 2);
+            const diffPri = rolePri(a.data.role) - rolePri(c.data.role);
+            if (diffPri !== 0) return diffPri;
+            return c.x * dir - a.x * dir;
+          });
+        const atkRank = nonCarrierTms.indexOf(pl);
+        const joinsAttack = atkRank >= 0 && atkRank < 2;
+
+        if (joinsAttack) {
+          tx += 118 * dir;
           const attackPush = pl.data.role === 'ATA' ? 148 : 88;
           const targetAheadX = b.x + attackPush * dir;
           tx = dir > 0 ? Math.max(tx, targetAheadX) : Math.min(tx, targetAheadX);
@@ -2866,9 +2901,11 @@ export const MatchCanvas: React.FC<Props> = ({
             tx = maxOnsideX;
           }
 
-          const laneSpread = pl.homeY >= 0 ? 64 : -64;
-          const carrierOverlap = Math.abs(pl.y - b.owner.y) < 52 ? (pl.y >= b.owner.y ? 48 : -48) : 0;
-          ty = pl.homeY * 0.68 + b.y * 0.16 + laneSpread * 0.32 + carrierOverlap;
+          const laneSpread = atkRank === 0 ? (b.owner.y >= 0 ? -92 : 92) : b.owner.y >= 0 ? 74 : -74;
+          ty = Math.max(-PITCH.halfH + 34, Math.min(PITCH.halfH - 34, laneSpread + b.y * 0.18));
+        } else {
+          // Hold back around own half so only 3 attackers crowd the final third
+          tx = dir > 0 ? Math.min(pl.homeX + 25, -45) : Math.max(pl.homeX - 25, 45);
         }
       } else if (oppHas) {
         tx -= 76 * dir;
